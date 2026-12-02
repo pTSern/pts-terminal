@@ -13,7 +13,8 @@ const panelDef = {
         root: '#panel-root',
     },
     ready(this: any): void {
-        const root = (this.$?.root
+        const root = (this.$root
+            || this.$?.root
             || this.shadowRoot?.querySelector?.('#panel-root')
             || this.$el?.querySelector?.('#panel-root')) as HTMLElement | null;
         if (!root) {
@@ -21,7 +22,9 @@ const panelDef = {
         }
         const controller = new TerminalPanelController(root);
         this._controller = controller;
-        void controller.init();
+        void controller.init().catch((err) => {
+            console.error('[pts-terminal] panel init failed:', err);
+        });
     },
     close(this: any): void {
         this._controller?.destroy?.();

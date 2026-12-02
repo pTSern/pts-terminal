@@ -49,10 +49,8 @@ function runChecked(cmd, args) {
 }
 
 function build() {
-    console.log('[pts-terminal] Cleaning dist/ ...');
-    fs.rmSync(distDir, { recursive: true, force: true });
-
-    console.log('[pts-terminal] Compiling TypeScript ...');
+    console.log('[pts-terminal] Compiling TypeScript in-place (safe for live Editor watcher)...');
+    fs.mkdirSync(distDir, { recursive: true });
     const tscBin = path.join(rootDir, 'node_modules', 'typescript', 'bin', 'tsc');
     runChecked(process.execPath, [tscBin, '-p', path.join(rootDir, 'tsconfig.json')]);
 
@@ -61,24 +59,29 @@ function build() {
     const bunBin = resolveBunBinary();
     const xtermEntry = path.join(rootDir, 'src', 'panel', 'xterm-entry.ts');
     const xtermBundle = path.join(vendorDir, 'xterm-bundle.js');
+    const xtermBundleTmp = path.join(vendorDir, 'xterm-bundle.js.tmp');
     runChecked(bunBin, [
         'build',
         xtermEntry,
         '--outfile',
-        xtermBundle,
+        xtermBundleTmp,
         '--format=cjs',
         '--target=browser',
         '--minify',
     ]);
+    fs.renameSync(xtermBundleTmp, xtermBundle);
 
     console.log('[pts-terminal] Generating xterm-css.js ...');
     const xtermCssPath = path.join(rootDir, 'node_modules', '@xterm', 'xterm', 'css', 'xterm.css');
     const rawCss = fs.readFileSync(xtermCssPath, 'utf-8');
+    const xtermCssPathOut = path.join(vendorDir, 'xterm-css.js');
+    const xtermCssTmp = path.join(vendorDir, 'xterm-css.js.tmp');
     fs.writeFileSync(
-        path.join(vendorDir, 'xterm-css.js'),
+        xtermCssTmp,
         `'use strict';\nmodule.exports = ${JSON.stringify(rawCss)};\n`,
         'utf-8'
     );
+    fs.renameSync(xtermCssTmp, xtermCssPathOut);
 
     const requiredOutputs = [
         'dist/main.js',

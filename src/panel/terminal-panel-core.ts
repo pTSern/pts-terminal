@@ -242,9 +242,26 @@ const PANEL_CSS = `
 }
 
 .pts-create-wrap,
+.pts-action-wrap,
 .pts-links-wrap {
     position: relative;
     flex-shrink: 0;
+}
+
+.pts-action-menu {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    min-width: 175px;
+    background: #181825;
+    border: 1px solid #45475a;
+    border-radius: 6px;
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55);
+    padding: 4px;
+    z-index: 62;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
 }
 
 .pts-links-menu {
@@ -1103,6 +1120,7 @@ const PANEL_CSS = `
 #panel-root[data-theme="cocos"] .pts-setting-card,
 #panel-root[data-theme="cocos"] .pts-settings-footer,
 #panel-root[data-theme="cocos"] .pts-create-menu,
+#panel-root[data-theme="cocos"] .pts-action-menu,
 #panel-root[data-theme="cocos"] .pts-links-menu,
 #panel-root[data-theme="cocos"] .pts-context-menu {
     background: #242424;
@@ -1312,17 +1330,20 @@ export const TERMINAL_PANEL_TEMPLATE = `
                 <button id="btn-create-menu" class="pts-btn primary" data-action="toggle-create-menu" title="Create new terminal from profiles">+ Create ▾</button>
                 <div id="pts-create-menu" class="pts-create-menu hidden"></div>
             </div>
-            <div class="pts-term-actions">
-                <button class="pts-btn" data-action="restart" title="Restart active terminal session">Restart</button>
-                <button class="pts-btn" data-action="clear" title="Clear active terminal buffer">Clear</button>
-                <button class="pts-btn" data-action="copy" title="Copy selection">Copy</button>
-                <button class="pts-btn" data-action="paste" title="Paste clipboard">Paste</button>
-                <button class="pts-btn" data-action="font-dec" title="Decrease font size">A-</button>
-                <button class="pts-btn" data-action="font-inc" title="Increase font size">A+</button>
-                <div class="pts-links-wrap">
-                    <button id="btn-links-menu" class="pts-btn" data-action="toggle-links-menu" title="Open detected files, Markdown reports &amp; links (or click/right-click links in terminal)">Files (0) ▾</button>
-                    <div id="pts-links-menu" class="pts-links-menu hidden"></div>
+            <div class="pts-action-wrap">
+                <button id="btn-action-menu" class="pts-btn" data-action="toggle-action-menu" title="Terminal actions (Restart, Clear, Copy, Paste, Font size)">Action ▾</button>
+                <div id="pts-action-menu" class="pts-action-menu hidden">
+                    <button class="pts-menu-item" data-action="restart" title="Restart active terminal session">Restart</button>
+                    <button class="pts-menu-item" data-action="clear" title="Clear active terminal buffer">Clear</button>
+                    <button class="pts-menu-item" data-action="copy" title="Copy selection">Copy</button>
+                    <button class="pts-menu-item" data-action="paste" title="Paste clipboard">Paste</button>
+                    <button class="pts-menu-item" data-action="font-dec" title="Decrease font size">Font Size - (A-)</button>
+                    <button class="pts-menu-item" data-action="font-inc" title="Increase font size">Font Size + (A+)</button>
                 </div>
+            </div>
+            <div class="pts-links-wrap">
+                <button id="btn-links-menu" class="pts-btn" data-action="toggle-links-menu" title="Open detected files, Markdown reports &amp; links (or click/right-click links in terminal)">Files (0) ▾</button>
+                <div id="pts-links-menu" class="pts-links-menu hidden"></div>
             </div>
             <span id="status-cwd" class="pts-toolbar-cwd"></span>
         </div>
@@ -1618,6 +1639,7 @@ export class TerminalPanelController {
     private _switchViewTab(view: 'terminal' | 'setting'): void {
         this._viewTab = view;
         this._closeCreateMenu();
+        this._closeActionMenu();
         this._closeLinksMenu();
         this._closeContextMenu();
         this._hideLinkHover();
@@ -1659,6 +1681,17 @@ export class TerminalPanelController {
 
     private _closeCreateMenu(): void {
         this._q('#pts-create-menu')?.classList.add('hidden');
+    }
+
+    private _toggleActionMenu(): void {
+        const menu = this._q('#pts-action-menu');
+        if (!menu) return;
+        const willOpen = menu.classList.contains('hidden');
+        menu.classList.toggle('hidden', !willOpen);
+    }
+
+    private _closeActionMenu(): void {
+        this._q('#pts-action-menu')?.classList.add('hidden');
     }
 
     private _renderCreateMenu(): void {
@@ -2192,6 +2225,9 @@ export class TerminalPanelController {
             if (!target.closest('.pts-create-wrap')) {
                 this._closeCreateMenu();
             }
+            if (!target.closest('.pts-action-wrap')) {
+                this._closeActionMenu();
+            }
             if (!target.closest('.pts-links-wrap')) {
                 this._closeLinksMenu();
             }
@@ -2326,6 +2362,7 @@ export class TerminalPanelController {
                 this._lastMouseDownPos = { x: ev.clientX, y: ev.clientY, button: ev.button };
                 if (ev.button === 0) {
                     this._closeContextMenu();
+                    this._closeActionMenu();
                     this._closeLinksMenu();
                 }
                 if (!this._activeId) {
@@ -2510,11 +2547,18 @@ export class TerminalPanelController {
     private async _handleToolbarAction(action: string): Promise<void> {
         switch (action) {
             case 'toggle-create-menu':
+                this._closeActionMenu();
                 this._closeLinksMenu();
                 this._toggleCreateMenu();
                 break;
+            case 'toggle-action-menu':
+                this._closeCreateMenu();
+                this._closeLinksMenu();
+                this._toggleActionMenu();
+                break;
             case 'toggle-links-menu':
                 this._closeCreateMenu();
+                this._closeActionMenu();
                 this._toggleLinksMenu();
                 break;
             case 'prev-tab':
@@ -2524,30 +2568,36 @@ export class TerminalPanelController {
                 this.activateTabRelative(1);
                 break;
             case 'restart':
+                this._closeActionMenu();
                 await this.restartActiveSession();
                 break;
             case 'clear': {
+                this._closeActionMenu();
                 const entry = this._activeId ? this._entries.get(this._activeId) : undefined;
                 entry?.term.clear();
                 entry?.term.focus();
                 break;
             }
             case 'copy':
+                this._closeActionMenu();
                 this._copyEntrySelection();
                 if (this._activeId) {
                     this._entries.get(this._activeId)?.term.focus();
                 }
                 break;
             case 'paste':
+                this._closeActionMenu();
                 this._pasteToEntry();
                 if (this._activeId) {
                     this._entries.get(this._activeId)?.term.focus();
                 }
                 break;
             case 'font-inc':
+                this._closeActionMenu();
                 await this._adjustFontSize(1);
                 break;
             case 'font-dec':
+                this._closeActionMenu();
                 await this._adjustFontSize(-1);
                 break;
             case 'new-profile-custom':
@@ -3533,6 +3583,7 @@ export class TerminalPanelController {
             return;
         }
         this._closeLinksMenu();
+        this._closeActionMenu();
         this._closeCreateMenu();
         menu.innerHTML = '';
 

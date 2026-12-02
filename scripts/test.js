@@ -130,6 +130,8 @@ async function runTests() {
     assert.ok(panel3x.template.includes('value="cocos"'));
     assert.ok(panel2x.style.includes('.xterm'));
     assert.ok(panel2x.style.includes('[data-theme="cocos"]') && panel2x.style.includes('#2b2b2b'));
+    assert.ok(panel2x.template.includes('id="btn-action-menu"'));
+    assert.ok(panel2x.template.includes('id="pts-action-menu"'));
     assert.ok(panel2x.template.includes('id="btn-links-menu"'));
     assert.ok(panel2x.template.includes('id="pts-links-menu"'));
     assert.ok(panel2x.template.includes('id="pts-link-hover-pill"'));
