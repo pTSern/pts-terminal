@@ -579,8 +579,35 @@ async function runTests() {
             fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
         }
 
-        console.log('[test 8/8] Checking Cocos 2.x assets watcher for nvim/CLI script auto-rebuild ...');
+        console.log('[test 8/8] Checking Cocos 2.x & 3.x assets watcher for nvim/CLI script auto-rebuild ...');
         const watcherMod = require(path.join(rootDir, 'dist', 'main', 'assets-watcher-2x.js'));
+        assert.strictEqual(typeof watcherMod.attachAssetsWatcher, 'function');
+        assert.strictEqual(typeof watcherMod.defaultRefreshAssetDb, 'function');
+
+        // Verify defaultRefreshAssetDb dispatches to Cocos 3.x Editor.Message.request('asset-db', 'refresh-asset', url)
+        // and falls back to Cocos 2.x Editor.assetdb.refresh(url, cb)
+        const prevEditorForWatch = global.Editor;
+        try {
+            const calls3x = [];
+            global.Editor = {
+                Message: {
+                    async request(pkg, method, url) { calls3x.push([pkg, method, url]); },
+                },
+            };
+            await watcherMod.defaultRefreshAssetDb('db://assets/scripts/Hero.ts');
+            assert.deepStrictEqual(calls3x, [['asset-db', 'refresh-asset', 'db://assets/scripts/Hero.ts']]);
+
+            const calls2x = [];
+            global.Editor = {
+                assetdb: {
+                    refresh(url, cb) { calls2x.push(url); cb?.(null); },
+                },
+            };
+            await watcherMod.defaultRefreshAssetDb('db://assets/scripts/Hero.ts');
+            assert.deepStrictEqual(calls2x, ['db://assets/scripts/Hero.ts']);
+        } finally {
+            global.Editor = prevEditorForWatch;
+        }
         assert.strictEqual(watcherMod.shouldWatchAssetFile('scripts/Player.ts'), true);
         assert.strictEqual(watcherMod.shouldWatchAssetFile('shaders/glow.effect'), true);
         assert.strictEqual(watcherMod.shouldWatchAssetFile('data/config.json'), true);

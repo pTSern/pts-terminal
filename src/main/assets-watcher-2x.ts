@@ -198,38 +198,51 @@ export interface AssetsWatcher2xOptions {
     fspathToUrl?: (absPath: string) => string | null | undefined;
 }
 
-function defaultRefreshAssetDb2x(dbUrl: string): Promise<void> {
-    return new Promise<void>((resolve) => {
-        const db = typeof Editor !== 'undefined' ? Editor.assetdb : null;
-        if (!db || typeof db.refresh !== 'function') {
-            resolve();
-            return;
-        }
+async function defaultRefreshAssetDb(dbUrl: string): Promise<void> {
+    if (typeof Editor === 'undefined') {
+        return;
+    }
+
+    // Cocos Creator 3.x
+    if (typeof Editor.Message?.request === 'function') {
         try {
-            db.refresh(dbUrl, () => resolve());
+            await Editor.Message.request('asset-db', 'refresh-asset', dbUrl);
+            return;
         } catch {
-            resolve();
+            // Fall through if 3.x refresh-asset is unavailable.
         }
-    });
+    }
+
+    // Cocos Creator 2.4.x
+    const db = Editor.assetdb;
+    if (db && typeof db.refresh === 'function') {
+        await new Promise<void>((resolve) => {
+            try {
+                db.refresh(dbUrl, () => resolve());
+            } catch {
+                resolve();
+            }
+        });
+    }
 }
 
-function defaultFspathToUrl2x(absPath: string): string | null {
+function defaultFspathToUrl(absPath: string): string | null {
     try {
         if (typeof Editor !== 'undefined' && typeof Editor.assetdb?.fspathToUrl === 'function') {
             return Editor.assetdb.fspathToUrl(absPath) || null;
         }
     } catch {
-        // Ignore unavailable fspathToUrl.
+        // Ignore unavailable fspathToUrl (3.x uses deterministic db://assets/... mapping).
     }
     return null;
 }
 
 /**
- * Watches `<projectRoot>/assets` in Cocos Creator 2.4.x so edits saved via Neovim/CLI inside
- * `pts-terminal` trigger `Editor.assetdb.refresh(...)` and automatic TypeScript/JS recompilation
+ * Watches `<projectRoot>/assets` in both Cocos Creator 2.4.x and 3.x so edits saved via Neovim/CLI
+ * inside `pts-terminal` trigger `asset-db` refresh and automatic TypeScript/JS recompilation
  * without requiring the developer to Alt-Tab away from and back into the Editor window.
  */
-export function attachAssetsWatcher2x(options: AssetsWatcher2xOptions): () => void {
+export function attachAssetsWatcher(options: AssetsWatcher2xOptions): () => void {
     const assetsDir = path.join(path.resolve(options.projectRoot), 'assets');
     if (!fs.existsSync(assetsDir)) {
         return () => {};
@@ -237,8 +250,8 @@ export function attachAssetsWatcher2x(options: AssetsWatcher2xOptions): () => vo
 
     const debounceMs = Math.max(50, options.debounceMs ?? 250);
     const cooldownMs = Math.max(100, options.cooldownMs ?? 800);
-    const refreshFn = options.refreshAssetDb || defaultRefreshAssetDb2x;
-    const fspathToUrlFn = options.fspathToUrl || defaultFspathToUrl2x;
+    const refreshFn = options.refreshAssetDb || defaultRefreshAssetDb;
+    const fspathToUrlFn = options.fspathToUrl || defaultFspathToUrl;
 
     const pendingPaths = new Set<string>();
     const recentRefreshes = new Map<string, number>();
@@ -337,3 +350,6 @@ export function attachAssetsWatcher2x(options: AssetsWatcher2xOptions): () => vo
         watcher = null;
     };
 }
+
+export const attachAssetsWatcher2x = attachAssetsWatcher;
+export { defaultRefreshAssetDb };

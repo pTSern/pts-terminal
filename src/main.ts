@@ -1,7 +1,7 @@
 import * as path from 'path';
 import { loadSettingsFromDisk, saveSettingsToDisk } from './core/settings';
 import { CreatePtyRequest, PtySessionInfo, PtySessionSnapshot, TerminalSettings } from './core/types';
-import { attachAssetsWatcher2x } from './main/assets-watcher-2x';
+import { attachAssetsWatcher } from './main/assets-watcher-2x';
 import { attachTerminalKeyboardGuard2x, setTerminalFocus2x } from './main/keyboard-guard-2x';
 import { OpenLinkRequest, OpenLinkResult, openResolvedTarget } from './main/link-opener';
 import { PtySessionManager } from './main/pty-host';
@@ -77,12 +77,12 @@ export function load(): void {
     loadSettingsFromDisk(projectRoot);
     if (isCocos2x()) {
         _detachKeyboardGuard = attachTerminalKeyboardGuard2x();
-        _detachAssetsWatcher = attachAssetsWatcher2x({
-            projectRoot,
-            hasActiveSession: () =>
-                ptyManager.listSessions().some((s) => s.running) || Date.now() - _lastPtyActivityAt < 5000,
-        });
     }
+    _detachAssetsWatcher = attachAssetsWatcher({
+        projectRoot,
+        hasActiveSession: () =>
+            ptyManager.listSessions().some((s) => s.running) || Date.now() - _lastPtyActivityAt < 5000,
+    });
 }
 
 export function unload(): void {
