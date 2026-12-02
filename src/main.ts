@@ -86,8 +86,16 @@ export async function openPanel(): Promise<boolean> {
     if (typeof Editor === 'undefined' || !Editor.Panel?.open) {
         return false;
     }
-    if (isCocos2x()) {
-        Editor.Panel.open(PKG_NAME);
+    if (isCocos2x() || (Editor.Package && typeof Editor.Package.panelInfo === 'function')) {
+        const candidates = [PKG_NAME, `${PKG_NAME}.default`];
+        for (const id of candidates) {
+            const info = Editor.Package?.panelInfo?.(id);
+            if (info && info.main) {
+                Editor.Panel.open(id);
+                return true;
+            }
+        }
+        Editor.Panel.open(`${PKG_NAME}.default`);
         return true;
     }
     try {
@@ -196,8 +204,6 @@ function wrapIpc2x<TArgs extends any[], TResult>(fn: (...args: TArgs) => TResult
 }
 
 export const messages: Record<string, any> = {
-    [`${PKG_NAME}:open-panel`]: () => openPanel(),
-    [`${PKG_NAME}:restart-active`]: () => restartActiveSession(),
     'open-panel': () => openPanel(),
     'restart-active': () => restartActiveSession(),
     'pty-create': wrapIpc2x(ptyCreate),

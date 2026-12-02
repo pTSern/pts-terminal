@@ -13,7 +13,9 @@ const panelDef = {
         root: '#panel-root',
     },
     ready(this: any): void {
-        const root = this.$?.root as HTMLElement | null;
+        const root = (this.$?.root
+            || this.shadowRoot?.querySelector?.('#panel-root')
+            || this.$el?.querySelector?.('#panel-root')) as HTMLElement | null;
         if (!root) {
             return;
         }
@@ -27,8 +29,10 @@ const panelDef = {
     },
 };
 
-const exportedPanel = typeof Editor !== 'undefined' && Editor?.Panel?.define
-    ? Editor.Panel.define(panelDef)
-    : panelDef;
+const exportedPanel = typeof Editor !== 'undefined' && typeof Editor?.Panel?.extend === 'function'
+    ? Editor.Panel.extend(panelDef)
+    : typeof Editor !== 'undefined' && typeof Editor?.Panel?.define === 'function'
+      ? Editor.Panel.define(panelDef)
+      : panelDef;
 
 export = exportedPanel;

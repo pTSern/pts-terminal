@@ -131,6 +131,33 @@ async function runTests() {
     assert.ok(panel2x.style.includes('.xterm'));
     assert.ok(panel2x.style.includes('[data-theme="cocos"]') && panel2x.style.includes('#2b2b2b'));
 
+    // Verify Cocos 2.4.x panelInfo discovery (pts-terminal.default when "panels" exists in package.json)
+    assert.strictEqual(mainMod.messages['pts-terminal:open-panel'], undefined, 'No duplicate prefixed 2.x open-panel key');
+    const panel3xSrc = fs.readFileSync(path.join(rootDir, 'dist', 'panel', 'terminal-panel-3x.js'), 'utf-8');
+    assert.ok(panel3xSrc.includes('Panel?.extend') || panel3xSrc.includes('extend'), 'panel-3x must support 2.4.x extend fallback');
+    assert.ok(panel3xSrc.includes('Panel?.define') || panel3xSrc.includes('define'), 'panel-3x must support 3.x define');
+
+    const prevEditor = global.Editor;
+    try {
+        let openedId = '';
+        global.Editor = {
+            Ipc: {},
+            Panel: {
+                open(id) { openedId = id; },
+            },
+            Package: {
+                panelInfo(id) {
+                    return id === 'pts-terminal.default' ? { main: './dist/panel/terminal-panel-3x.js' } : null;
+                },
+            },
+        };
+        const openOk = await mainMod.openPanel();
+        assert.strictEqual(openOk, true);
+        assert.strictEqual(openedId, 'pts-terminal.default');
+    } finally {
+        global.Editor = prevEditor;
+    }
+
     console.log('[test 2/6] Checking browser xterm bundle in DOM-safe CJS require ...');
     const prevSelf = globalThis.self;
     if (typeof globalThis.self === 'undefined') {
