@@ -274,6 +274,23 @@ async function runTests() {
         hostBridgeMod.shortcutPayloadToSequence({ key: 'Tab', code: 'Tab', ctrlKey: false, shiftKey: true, altKey: false, metaKey: false }),
         { action: 'sequence', sequence: '\x1b[Z' }
     );
+    // Purged hardcoded TUI shortcuts: Ctrl+V -> raw \x16 (nvim Visual Block), Ctrl+C -> raw \x03, no implicit zoom/copy/paste
+    assert.deepStrictEqual(
+        hostBridgeMod.shortcutPayloadToSequence({ key: 'v', code: 'KeyV', ctrlKey: true, shiftKey: false, altKey: false, metaKey: false }),
+        { action: 'sequence', sequence: '\x16' }
+    );
+    assert.deepStrictEqual(
+        hostBridgeMod.shortcutPayloadToSequence({ key: 'c', code: 'KeyC', ctrlKey: true, shiftKey: false, altKey: false, metaKey: false }),
+        { action: 'sequence', sequence: '\x03' }
+    );
+    assert.deepStrictEqual(
+        hostBridgeMod.shortcutPayloadToSequence({ key: 'V', code: 'KeyV', ctrlKey: true, shiftKey: true, altKey: false, metaKey: false }),
+        { action: 'sequence', sequence: '' }
+    );
+    assert.deepStrictEqual(
+        hostBridgeMod.shortcutPayloadToSequence({ key: '=', code: 'Equal', ctrlKey: true, shiftKey: false, altKey: false, metaKey: false }),
+        { action: 'sequence', sequence: '' }
+    );
 
     const { PtySessionManager } = require(path.join(rootDir, 'dist', 'main', 'pty-host.js'));
     const manager = new PtySessionManager();

@@ -193,7 +193,7 @@ export function writeClipboardText(text: string): boolean {
 }
 
 export function shortcutPayloadToSequence(payload: TerminalShortcutPayload): {
-    action: 'copy' | 'paste' | 'copy-or-sigint' | 'zoom-in' | 'zoom-out' | 'zoom-reset' | 'sequence';
+    action: 'sequence';
     sequence?: string;
 } {
     const key = String(payload.key || '');
@@ -203,31 +203,7 @@ export function shortcutPayloadToSequence(payload: TerminalShortcutPayload): {
         return { action: 'sequence', sequence: payload.shiftKey ? '\x1b[Z' : '\t' };
     }
 
-    if ((payload.ctrlKey || payload.metaKey) && payload.shiftKey) {
-        if (lower === 'c') {
-            return { action: 'copy' };
-        }
-        if (lower === 'v') {
-            return { action: 'paste' };
-        }
-    }
-
-    if (payload.ctrlKey && !payload.shiftKey && !payload.altKey) {
-        if (lower === 'c') {
-            return { action: 'copy-or-sigint' };
-        }
-        if (lower === 'v') {
-            return { action: 'paste' };
-        }
-        if (key === '=' || key === '+') {
-            return { action: 'zoom-in' };
-        }
-        if (key === '-') {
-            return { action: 'zoom-out' };
-        }
-        if (key === '0') {
-            return { action: 'zoom-reset' };
-        }
+    if (payload.ctrlKey && !payload.shiftKey && !payload.altKey && !payload.metaKey) {
         if (lower >= 'a' && lower <= 'z') {
             const code = lower.charCodeAt(0) - 96;
             return { action: 'sequence', sequence: String.fromCharCode(code) };

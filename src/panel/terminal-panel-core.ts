@@ -1470,8 +1470,11 @@ export const TERMINAL_PANEL_TEMPLATE = `
 
         <div class="pts-setting-card">
             <div class="pts-setting-card-head">
-                <span>Keybindings (Customizable — Click Record to Change)</span>
-                <button class="pts-btn" data-action="reset-keybindings">Reset Keybindings</button>
+                <span>Keybindings (Customizable — Unbound keys pass raw to TUI/Neovim)</span>
+                <div style="display:flex;gap:6px;">
+                    <button class="pts-btn" data-action="clear-all-keybindings" title="Purge all shortcuts so every key passes straight to Neovim / TUI">Clear All</button>
+                    <button class="pts-btn" data-action="reset-keybindings">Reset Keybindings</button>
+                </div>
             </div>
             <div id="cfg-keybindings-list" class="pts-keybinding-list"></div>
         </div>
@@ -1888,16 +1891,6 @@ export class TerminalPanelController {
             metaKey: ev.metaKey,
         };
 
-        // Ctrl+C smart handler: copy if selection exists, else pass SIGINT (\x03)
-        if (ev.ctrlKey && !ev.shiftKey && !ev.altKey && !ev.metaKey && keyLike.key.toLowerCase() === 'c') {
-            if (entry.term.hasSelection()) {
-                ev.preventDefault();
-                ev.stopPropagation();
-                this._copyEntrySelection(entry);
-                return false;
-            }
-        }
-
         const action = matchKeybinding(keyLike, this._settings.keybindings);
         if (action) {
             const consumed = this._executeKeyAction(action, entry);
@@ -1909,11 +1902,23 @@ export class TerminalPanelController {
             return true;
         }
 
-        // Let Chromium/Electron handle unbound Ctrl+V via DOM 'paste' (caught in capture on #xterm-host)
-        // without xterm sending raw \x16 (SYN) to the PTY before the pasted payload.
-        if (ev.ctrlKey && !ev.shiftKey && !ev.altKey && !ev.metaKey && keyLike.key.toLowerCase() === 'v') {
-            ev.stopPropagation();
-            return false;
+        // Purge implicit browser/Electron/xterm Ctrl+<key> defaults (e.g. Ctrl+V paste, Ctrl+C copy,
+        // Ctrl+A select-all, Ctrl+X/Z/W/R/S/F) so every unbound Ctrl chord passes raw to nvim/TUI.
+        if (ev.ctrlKey && !ev.shiftKey && !ev.altKey && !ev.metaKey) {
+            const rawMapped = shortcutPayloadToSequence({
+                key: keyLike.key,
+                code: keyLike.code || '',
+                ctrlKey: true,
+                shiftKey: false,
+                altKey: false,
+                metaKey: false,
+            });
+            if (rawMapped.sequence) {
+                ev.preventDefault();
+                ev.stopPropagation();
+                ptyWrite(entry.info.id, rawMapped.sequence);
+                return false;
+            }
         }
         return true;
     }
@@ -2396,14 +2401,22 @@ export class TerminalPanelController {
             host.addEventListener(
                 'paste',
                 (ev: ClipboardEvent) => {
-                    const clipText = ev.clipboardData?.getData('text/plain') || readClipboardText();
+                    // Block implicit browser/Electron/xterm DOM paste (e.g. Ctrl+V) so it never steals
+                    // Ctrl+V (\x16 Visual Block in nvim) or bypasses the configured Settings paste keybinding.
+                    // Pasting runs exclusively via Settings `paste` keybind, Action -> Paste, or Context Menu -> Paste.
                     ev.preventDefault();
                     ev.stopPropagation();
                     (ev as any).stopImmediatePropagation?.();
-                    const entry = this._activeId ? this._entries.get(this._activeId) : undefined;
-                    if (entry && clipText) {
-                        this._pasteToEntry(entry, clipText);
-                    }
+                },
+                true
+            );
+
+            host.addEventListener(
+                'cut',
+                (ev: ClipboardEvent) => {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    (ev as any).stopImmediatePropagation?.();
                 },
                 true
             );
@@ -2530,44 +2543,13 @@ export class TerminalPanelController {
                     return;
                 }
 
-                // Ctrl+C smart copy vs SIGINT
-                if (
-                    payload.ctrlKey &&
-                    !payload.shiftKey &&
-                    !payload.altKey &&
-                    String(payload.key || '').toLowerCase() === 'c'
-                ) {
-                    if (active.term.hasSelection()) {
-                        this._copyEntrySelection(active);
-                    } else {
-                        ptyWrite(active.info.id, '\x03');
-                    }
-                    return;
-                }
-
                 const kbAction = matchKeybinding(payload, this._settings.keybindings);
                 if (kbAction && this._executeKeyAction(kbAction, active)) {
                     return;
                 }
 
                 const mapped = shortcutPayloadToSequence(payload);
-                if (mapped.action === 'copy') {
-                    this._copyEntrySelection(active);
-                } else if (mapped.action === 'paste') {
-                    this._pasteToEntry(active);
-                } else if (mapped.action === 'copy-or-sigint') {
-                    if (active.term.hasSelection()) {
-                        this._copyEntrySelection(active);
-                    } else {
-                        ptyWrite(active.info.id, '\x03');
-                    }
-                } else if (mapped.action === 'zoom-in') {
-                    void this._adjustFontSize(1);
-                } else if (mapped.action === 'zoom-out') {
-                    void this._adjustFontSize(-1);
-                } else if (mapped.action === 'zoom-reset') {
-                    void this._setFontSize(DEFAULT_SETTINGS.fontSize);
-                } else if (mapped.sequence) {
+                if (mapped.sequence) {
                     ptyWrite(active.info.id, mapped.sequence);
                 }
             })
@@ -2640,6 +2622,17 @@ export class TerminalPanelController {
             case 'save-profile-edit':
                 this._commitProfileEditor();
                 break;
+            case 'clear-all-keybindings': {
+                const cleared = { ...this._draftKeybindings };
+                for (const meta of KEYBINDING_CATALOG) {
+                    cleared[meta.action] = '';
+                }
+                this._draftKeybindings = cleared;
+                this._setRecordingAction(null);
+                this._renderKeybindingsList();
+                this._setSettingStatus('All keybindings cleared in draft — click Save & Apply for raw TUI / Neovim mode.');
+                break;
+            }
             case 'reset-keybindings':
                 this._draftKeybindings = { ...DEFAULT_KEYBINDINGS };
                 this._setRecordingAction(null);
