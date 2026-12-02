@@ -1,0 +1,130 @@
+{
+  "package_version": 2,
+  "name": "pts-terminal",
+  "version": "1.1.0",
+  "author": "pTSern",
+  "description": "Real interactive TUI terminal (xterm.js + ConPTY) for Shells & AI Agents inside Cocos Creator 2.4.x & 3.8.x",
+  "editor": ">=2.4.1",
+  "main": "./dist/main.js",
+  "main-menu": {
+    "i18n:MAIN_MENU.package.title/pTS Terminal/Open Terminal": {
+      "message": "pts-terminal:open-panel"
+    },
+    "i18n:MAIN_MENU.package.title/pTS Terminal/Restart Active Session": {
+      "message": "pts-terminal:restart-active"
+    }
+  },
+  "panel": {
+    "main": "./dist/panel/terminal-panel-2x.js",
+    "type": "dockable",
+    "title": "pTS Terminal",
+    "icon": "./static/icon.png",
+    "width": 780,
+    "height": 540,
+    "min-width": 440,
+    "min-height": 300,
+    "save": true
+  },
+  "panels": {
+    "default": {
+      "title": "pTS Terminal",
+      "type": "dockable",
+      "main": "./dist/panel/terminal-panel-3x.js",
+      "icon": "./static/icon.png",
+      "flags": {
+        "save": true
+      },
+      "size": {
+        "min-width": 440,
+        "min-height": 300,
+        "width": 780,
+        "height": 540
+      }
+    }
+  },
+  "contributions": {
+    "menu": [
+      {
+        "path": "i18n:menu.extension/pTS Terminal",
+        "label": "Open Terminal",
+        "message": "open-panel"
+      },
+      {
+        "path": "i18n:menu.extension/pTS Terminal",
+        "label": "Restart Active Session",
+        "message": "restart-active"
+      }
+    ],
+    "messages": {
+      "open-panel": {
+        "methods": [
+          "openPanel"
+        ]
+      },
+      "restart-active": {
+        "methods": [
+          "restartActiveSession"
+        ]
+      },
+      "pty-create": {
+        "methods": [
+          "ptyCreate"
+        ]
+      },
+      "pty-write": {
+        "methods": [
+          "ptyWrite"
+        ]
+      },
+      "pty-resize": {
+        "methods": [
+          "ptyResize"
+        ]
+      },
+      "pty-kill": {
+        "methods": [
+          "ptyKill"
+        ]
+      },
+      "pty-list": {
+        "methods": [
+          "ptyList"
+        ]
+      },
+      "pty-snapshot": {
+        "methods": [
+          "ptySnapshot"
+        ]
+      },
+      "pty-focus": {
+        "methods": [
+          "setTerminalFocus"
+        ]
+      },
+      "get-settings": {
+        "methods": [
+          "getSettings"
+        ]
+      },
+      "save-settings": {
+        "methods": [
+          "saveSettings"
+        ]
+      }
+    }
+  },
+  "scripts": {
+    "build": "node ./scripts/build.js",
+    "test": "node ./scripts/test.js"
+  },
+  "dependencies": {
+    "node-pty": "^1.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^18.19.0",
+    "@xterm/addon-fit": "^0.10.0",
+    "@xterm/addon-web-links": "^0.11.0",
+    "@xterm/xterm": "^5.5.0",
+    "typescript": "^5.7.2"
+  }
+}
