@@ -583,19 +583,28 @@ async function runTests() {
         const watcherMod = require(path.join(rootDir, 'dist', 'main', 'assets-watcher-2x.js'));
         assert.strictEqual(typeof watcherMod.attachAssetsWatcher, 'function');
         assert.strictEqual(typeof watcherMod.defaultRefreshAssetDb, 'function');
+        assert.strictEqual(typeof watcherMod.defaultQueryAssetMtime, 'function');
+        assert.strictEqual(typeof watcherMod.verifyDiskFileChanges, 'function');
 
-        // Verify defaultRefreshAssetDb dispatches to Cocos 3.x Editor.Message.request('asset-db', 'refresh-asset', url)
-        // and falls back to Cocos 2.x Editor.assetdb.refresh(url, cb)
+        // Verify defaultRefreshAssetDb & defaultQueryAssetMtime dispatch on Cocos 3.x and 2.x
         const prevEditorForWatch = global.Editor;
         try {
             const calls3x = [];
             global.Editor = {
                 Message: {
-                    async request(pkg, method, url) { calls3x.push([pkg, method, url]); },
+                    async request(pkg, method, url) {
+                        calls3x.push([pkg, method, url]);
+                        if (method === 'query-asset-mtime') return 1700000000000;
+                    },
                 },
             };
             await watcherMod.defaultRefreshAssetDb('db://assets/scripts/Hero.ts');
-            assert.deepStrictEqual(calls3x, [['asset-db', 'refresh-asset', 'db://assets/scripts/Hero.ts']]);
+            const mtime3x = await watcherMod.defaultQueryAssetMtime('db://assets/scripts/Hero.ts');
+            assert.strictEqual(mtime3x, 1700000000000);
+            assert.deepStrictEqual(calls3x, [
+                ['asset-db', 'refresh-asset', 'db://assets/scripts/Hero.ts'],
+                ['asset-db', 'query-asset-mtime', 'db://assets/scripts/Hero.ts'],
+            ]);
 
             const calls2x = [];
             global.Editor = {
@@ -646,14 +655,35 @@ async function runTests() {
                 ['db://assets/scripts']
             );
 
-            // Live fs.watch integration test
+            // Pure change verification: unchanged mtime/size, identical-byte touch, and transient non-existent files must be skipped
+            const fpMap = new Map();
+            const firstPass = watcherMod.verifyDiskFileChanges([existingScript], fpMap);
+            assert.strictEqual(firstPass.length, 1);
+            assert.strictEqual(firstPass[0].kind, 'created');
+            // Same mtime + size -> skipped
+            assert.strictEqual(watcherMod.verifyDiskFileChanges([existingScript], fpMap).length, 0);
+            // Bump mtime without changing bytes (simulating `touch` or no-op `:w`) -> hash matches -> skipped
+            const futureSec = (Date.now() + 5000) / 1000;
+            fs.utimesSync(existingScript, futureSec, futureSec);
+            assert.strictEqual(watcherMod.verifyDiskFileChanges([existingScript], fpMap).length, 0);
+            // Transient file that never existed -> skipped
+            assert.strictEqual(watcherMod.verifyDiskFileChanges([path.join(scriptsDir, 'NeverExisted.ts')], fpMap).length, 0);
+            // Real byte change -> detected
+            fs.writeFileSync(existingScript, 'export const a = 99;\n', 'utf-8');
+            const realEdit = watcherMod.verifyDiskFileChanges([existingScript], fpMap);
+            assert.strictEqual(realEdit.length, 1);
+            assert.strictEqual(realEdit[0].kind, 'modified');
+
+            // Live fs.watch integration test (including Cocos 3.x queryAssetMtime suppression & content-hash skip)
             const refreshed = [];
             let active = false;
-            const detachWatcher = watcherMod.attachAssetsWatcher2x({
+            let mockDbMtime = null;
+            const detachWatcher = watcherMod.attachAssetsWatcher({
                 projectRoot: watchTmp,
                 hasActiveSession: () => active,
                 debounceMs: 60,
-                cooldownMs: 300,
+                cooldownMs: 250,
+                queryAssetMtime: async () => mockDbMtime,
                 refreshAssetDb: async (url) => { refreshed.push(url); },
             });
             try {
@@ -662,7 +692,7 @@ async function runTests() {
                 await new Promise((r) => setTimeout(r, 180));
                 assert.strictEqual(refreshed.length, 0);
 
-                // Active session -> swap/meta ignored, tracked .ts refreshes exact URL
+                // Active session -> swap/meta ignored
                 active = true;
                 fs.writeFileSync(path.join(scriptsDir, 'Hero.ts.swp'), 'swap', 'utf-8');
                 fs.writeFileSync(path.join(scriptsDir, '4913'), 'probe', 'utf-8');
@@ -670,11 +700,35 @@ async function runTests() {
                 await new Promise((r) => setTimeout(r, 180));
                 assert.strictEqual(refreshed.length, 0, `Ignored temp/meta files should not refresh: ${JSON.stringify(refreshed)}`);
 
+                // Real byte change when asset-db has older mtime -> refreshes exact URL ONCE
+                mockDbMtime = 1000;
                 fs.writeFileSync(existingScript, 'export const a = 3;\n', 'utf-8');
                 await new Promise((r) => setTimeout(r, 220));
-                assert.ok(
-                    refreshed.includes('db://assets/scripts/Hero.ts'),
-                    `Expected db://assets/scripts/Hero.ts refresh, got ${JSON.stringify(refreshed)}`
+                assert.deepStrictEqual(
+                    refreshed,
+                    ['db://assets/scripts/Hero.ts'],
+                    `Expected single refresh, got ${JSON.stringify(refreshed)}`
+                );
+
+                // Wait past cooldown, then bump mtime WITHOUT changing bytes -> SHA-1 gate suppresses refresh
+                await new Promise((r) => setTimeout(r, 320));
+                const nextSec = (Date.now() + 9000) / 1000;
+                fs.utimesSync(existingScript, nextSec, nextSec);
+                await new Promise((r) => setTimeout(r, 220));
+                assert.strictEqual(
+                    refreshed.length,
+                    1,
+                    `No-op mtime bump with identical bytes must NOT trigger refresh: ${JSON.stringify(refreshed)}`
+                );
+
+                // Real byte change when Cocos 3.x queryAssetMtime ALREADY matches disk mtime -> suppressed
+                fs.writeFileSync(existingScript, 'export const a = 4;\n', 'utf-8');
+                mockDbMtime = fs.statSync(existingScript).mtimeMs;
+                await new Promise((r) => setTimeout(r, 220));
+                assert.strictEqual(
+                    refreshed.length,
+                    1,
+                    `Already-synced asset-db mtime must NOT trigger redundant refresh: ${JSON.stringify(refreshed)}`
                 );
             } finally {
                 detachWatcher();
