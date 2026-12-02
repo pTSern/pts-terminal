@@ -2,6 +2,7 @@ import * as path from 'path';
 import { loadSettingsFromDisk, saveSettingsToDisk } from './core/settings';
 import { CreatePtyRequest, PtySessionInfo, PtySessionSnapshot, TerminalSettings } from './core/types';
 import { attachTerminalKeyboardGuard2x, setTerminalFocus2x } from './main/keyboard-guard-2x';
+import { OpenLinkRequest, OpenLinkResult, openResolvedTarget } from './main/link-opener';
 import { PtySessionManager } from './main/pty-host';
 
 declare const Editor: any;
@@ -168,6 +169,24 @@ export function setTerminalFocus(focused?: boolean): boolean {
     return setTerminalFocus2x(Boolean(focused));
 }
 
+export async function openLink(payload?: OpenLinkRequest | string): Promise<OpenLinkResult> {
+    const req = typeof payload === 'string' ? { target: payload } : payload || { target: '' };
+    return openResolvedTarget(req.target, {
+        cwd: req.cwd,
+        projectRoot: getProjectRoot(),
+        reveal: Boolean(req.reveal),
+    });
+}
+
+export async function revealLink(payload?: OpenLinkRequest | string): Promise<OpenLinkResult> {
+    const req = typeof payload === 'string' ? { target: payload } : payload || { target: '' };
+    return openResolvedTarget(req.target, {
+        cwd: req.cwd,
+        projectRoot: getProjectRoot(),
+        reveal: true,
+    });
+}
+
 export function getPtyManagerForTest(): PtySessionManager {
     return ptyManager;
 }
@@ -182,6 +201,8 @@ export const methods = {
     ptyList,
     ptySnapshot,
     setTerminalFocus,
+    openLink,
+    revealLink,
     getSettings,
     saveSettings,
 };
@@ -220,6 +241,8 @@ export const messages: Record<string, any> = {
     },
     'get-settings': wrapIpc2x(getSettings),
     'save-settings': wrapIpc2x(saveSettings),
+    'open-link': wrapIpc2x(openLink),
+    'reveal-link': wrapIpc2x(revealLink),
 };
 
 if (typeof module !== 'undefined' && module.exports) {
@@ -237,6 +260,8 @@ if (typeof module !== 'undefined' && module.exports) {
         ptyList,
         ptySnapshot,
         setTerminalFocus,
+        openLink,
+        revealLink,
         getSettings,
         saveSettings,
         getPtyManagerForTest,

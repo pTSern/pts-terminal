@@ -4,6 +4,7 @@ import {
     PtySessionSnapshot,
     TerminalSettings,
 } from '../core/types';
+import type { OpenLinkResult } from '../main/link-opener';
 import type { TerminalShortcutPayload } from '../main/keyboard-guard-2x';
 
 declare const Editor: any;
@@ -126,6 +127,14 @@ export function ptyList(): Promise<PtySessionInfo[]> {
 
 export function ptySnapshot(id: string): Promise<PtySessionSnapshot | null> {
     return requestMain<PtySessionSnapshot | null>('pty-snapshot', { id });
+}
+
+export function requestOpenLink(target: string, cwd?: string): Promise<OpenLinkResult> {
+    return requestMain<OpenLinkResult>('open-link', { target, cwd });
+}
+
+export function requestRevealLink(target: string, cwd?: string): Promise<OpenLinkResult> {
+    return requestMain<OpenLinkResult>('reveal-link', { target, cwd, reveal: true });
 }
 
 export function reportTerminalFocus(focused: boolean): void {

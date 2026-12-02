@@ -110,6 +110,16 @@
         "methods": [
           "saveSettings"
         ]
+      },
+      "open-link": {
+        "methods": [
+          "openLink"
+        ]
+      },
+      "reveal-link": {
+        "methods": [
+          "revealLink"
+        ]
       }
     }
   },

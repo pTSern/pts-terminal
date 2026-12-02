@@ -34,13 +34,13 @@ export const KEYBINDING_CATALOG: KeybindingMeta[] = [
 ];
 
 export const DEFAULT_KEYBINDINGS: TerminalKeybindings = {
-    nextTab: 'Alt+]',
-    prevTab: 'Alt+[',
-    newTab: 'Alt+T',
-    closeTab: 'Alt+W',
-    renameTab: 'Alt+R',
+    nextTab: 'Alt+Shift+L',
+    prevTab: 'Alt+Shift+H',
+    newTab: 'Alt+Shift+N',
+    closeTab: 'Alt+Shift+Q',
+    renameTab: 'Alt+Shift+R',
     copy: 'Ctrl+Shift+C',
-    paste: 'Ctrl+V',
+    paste: 'Ctrl+Shift+V',
     zoomIn: 'Ctrl+=',
     zoomOut: 'Ctrl+-',
     zoomReset: 'Ctrl+0',
@@ -140,12 +140,71 @@ export interface KeyInputLike {
     metaKey?: boolean;
 }
 
+function codeToKeyToken(code?: string): string {
+    const c = String(code || '').trim();
+    if (!c) return '';
+    if (/^Key[A-Z]$/i.test(c)) return c.slice(3).toUpperCase();
+    if (/^Digit[0-9]$/.test(c)) return c.slice(5);
+    if (/^F\d{1,2}$/i.test(c)) return c.toUpperCase();
+    switch (c) {
+        case 'Equal':
+            return '=';
+        case 'Minus':
+            return '-';
+        case 'BracketLeft':
+            return '[';
+        case 'BracketRight':
+            return ']';
+        case 'Backslash':
+            return '\\';
+        case 'Semicolon':
+            return ';';
+        case 'Quote':
+            return "'";
+        case 'Backquote':
+            return '`';
+        case 'Comma':
+            return ',';
+        case 'Period':
+            return '.';
+        case 'Slash':
+            return '/';
+        case 'Space':
+            return 'Space';
+        case 'Tab':
+            return 'Tab';
+        case 'Enter':
+        case 'NumpadEnter':
+            return 'Enter';
+        case 'Escape':
+            return 'Escape';
+        case 'Backspace':
+            return 'Backspace';
+        default:
+            return '';
+    }
+}
+
 export function keyEventToChord(ev: KeyInputLike): string {
     const key = String(ev.key || '');
-    if (!key || MODIFIER_ONLY_KEYS.has(key)) {
+    if ((!key && !ev.code) || MODIFIER_ONLY_KEYS.has(key)) {
         return '';
     }
-    const token = normalizeKeyToken(key);
+
+    let token = '';
+    const isUnusableKey =
+        !key ||
+        key === 'Dead' ||
+        key === 'Unidentified' ||
+        key === 'Process' ||
+        (key.length === 1 && key.charCodeAt(0) > 126);
+
+    if (!isUnusableKey) {
+        token = normalizeKeyToken(key);
+    }
+    if (!token || isUnusableKey) {
+        token = codeToKeyToken(ev.code);
+    }
     if (!token) return '';
 
     // Require at least one modifier unless it is a function key (F1..F12),

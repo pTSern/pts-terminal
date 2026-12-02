@@ -1,5 +1,11 @@
 import * as path from 'path';
 import {
+    PtySessionLinkCollector,
+    RecentTerminalLink,
+    extractDisplayName,
+    parseRawLinkInput,
+} from '../core/link-detector';
+import {
     DEFAULT_KEYBINDINGS,
     getRelativeTabId,
     KEYBINDING_CATALOG,
@@ -23,6 +29,7 @@ import {
     TerminalThemeId,
 } from '../core/types';
 import type { TerminalShortcutPayload } from '../main/keyboard-guard-2x';
+import { createTerminalPathLinkProvider } from './link-provider';
 import {
     fetchSettings,
     persistSettings,
@@ -34,6 +41,8 @@ import {
     ptyWrite,
     readClipboardText,
     reportTerminalFocus,
+    requestOpenLink,
+    requestRevealLink,
     shortcutPayloadToSequence,
     subscribeHostBroadcast,
     writeClipboardText,
@@ -179,23 +188,6 @@ function loadXtermBundle(): {
     return require(bundlePath);
 }
 
-function openExternalLink(uri: string): void {
-    if (!uri) {
-        return;
-    }
-    try {
-        // eslint-disable-next-line @typescript-eslint/no-var-requires
-        const { shell } = require('electron');
-        shell?.openExternal?.(uri);
-    } catch {
-        try {
-            window.open(uri, '_blank', 'noopener,noreferrer');
-        } catch {
-            // Ignore unsupported external launch.
-        }
-    }
-}
-
 const PANEL_CSS = `
 :host {
     display: block;
@@ -249,9 +241,213 @@ const PANEL_CSS = `
     flex: 1 1 auto;
 }
 
-.pts-create-wrap {
+.pts-create-wrap,
+.pts-links-wrap {
     position: relative;
     flex-shrink: 0;
+}
+
+.pts-links-menu {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    min-width: 310px;
+    max-width: 440px;
+    max-height: 360px;
+    overflow-y: auto;
+    background: #181825;
+    border: 1px solid #45475a;
+    border-radius: 6px;
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55);
+    padding: 6px;
+    z-index: 65;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.pts-links-manual-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding-bottom: 4px;
+    border-bottom: 1px solid #313244;
+}
+
+.pts-links-manual-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    border: 1px solid #313244;
+    background: #11111b;
+    color: #cdd6f4;
+    border-radius: 3px;
+    padding: 3px 6px;
+    font-size: 11px;
+    font-family: Consolas, monospace;
+    outline: none;
+}
+
+.pts-links-manual-input:focus {
+    border-color: #89b4fa;
+}
+
+.pts-link-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 6px;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    background: transparent;
+}
+
+.pts-link-row:hover {
+    background: #313244;
+    border-color: #45475a;
+}
+
+.pts-link-open-btn {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: inherit;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1 1 auto;
+    text-align: left;
+    cursor: pointer;
+    padding: 0;
+}
+
+.pts-link-row-main {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1 1 auto;
+}
+
+.pts-link-row-title {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #cdd6f4;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.pts-link-row-path {
+    font-size: 10px;
+    color: #7f849c;
+    font-family: Consolas, monospace;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.pts-link-badge {
+    font-size: 9px;
+    font-weight: 700;
+    padding: 1px 4px;
+    border-radius: 3px;
+    text-transform: uppercase;
+    flex-shrink: 0;
+    border: 1px solid #45475a;
+    background: #1e1e2e;
+    color: #a6adc8;
+}
+
+.pts-link-badge.markdown {
+    border-color: rgba(137, 180, 250, 0.45);
+    background: rgba(137, 180, 250, 0.14);
+    color: #89b4fa;
+}
+
+.pts-link-badge.file {
+    border-color: rgba(166, 227, 161, 0.45);
+    background: rgba(166, 227, 161, 0.14);
+    color: #a6e3a1;
+}
+
+.pts-link-badge.url {
+    border-color: rgba(249, 226, 175, 0.45);
+    background: rgba(249, 226, 175, 0.14);
+    color: #f9e2af;
+}
+
+.pts-links-empty {
+    font-size: 11px;
+    color: #7f849c;
+    padding: 8px 6px;
+    text-align: center;
+}
+
+.pts-link-hover-pill {
+    position: absolute;
+    right: 10px;
+    bottom: 8px;
+    max-width: calc(100% - 20px);
+    padding: 3px 8px;
+    border-radius: 4px;
+    background: rgba(17, 17, 27, 0.94);
+    border: 1px solid #45475a;
+    color: #cdd6f4;
+    font-size: 11px;
+    font-family: Consolas, monospace;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    pointer-events: none;
+    z-index: 35;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
+.pts-context-menu {
+    position: absolute;
+    min-width: 190px;
+    max-width: 310px;
+    background: #181825;
+    border: 1px solid #45475a;
+    border-radius: 6px;
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.6);
+    padding: 4px;
+    z-index: 80;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.pts-context-item {
+    appearance: none;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #cdd6f4;
+    border-radius: 4px;
+    padding: 5px 8px;
+    font-size: 11.5px;
+    text-align: left;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    width: 100%;
+}
+
+.pts-context-item:hover {
+    background: #313244;
+    border-color: #45475a;
+}
+
+.pts-context-sep {
+    height: 1px;
+    background: #313244;
+    margin: 2px 4px;
+}
+
+.pts-btn.has-links {
+    border-color: rgba(137, 180, 250, 0.55);
+    color: #89b4fa;
 }
 
 .pts-create-menu {
@@ -504,7 +700,10 @@ const PANEL_CSS = `
 
 .pts-empty-state {
     position: absolute;
-    inset: 0;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -903,9 +1102,39 @@ const PANEL_CSS = `
 #panel-root[data-theme="cocos"] .pts-term-toolbar,
 #panel-root[data-theme="cocos"] .pts-setting-card,
 #panel-root[data-theme="cocos"] .pts-settings-footer,
-#panel-root[data-theme="cocos"] .pts-create-menu {
+#panel-root[data-theme="cocos"] .pts-create-menu,
+#panel-root[data-theme="cocos"] .pts-links-menu,
+#panel-root[data-theme="cocos"] .pts-context-menu {
     background: #242424;
     border-color: #141414;
+}
+
+#panel-root[data-theme="cocos"] .pts-links-manual-input {
+    background: #1f1f1f;
+    border-color: #424242;
+    color: #cccccc;
+}
+
+#panel-root[data-theme="cocos"] .pts-link-row:hover,
+#panel-root[data-theme="cocos"] .pts-context-item:hover {
+    background: #3d3d3d;
+    border-color: #424242;
+}
+
+#panel-root[data-theme="cocos"] .pts-link-row-title,
+#panel-root[data-theme="cocos"] .pts-context-item {
+    color: #cccccc;
+}
+
+#panel-root[data-theme="cocos"] .pts-link-row-path,
+#panel-root[data-theme="cocos"] .pts-links-empty {
+    color: #8f8f8f;
+}
+
+#panel-root[data-theme="cocos"] .pts-link-hover-pill {
+    background: rgba(31, 31, 31, 0.95);
+    border-color: #424242;
+    color: #cccccc;
 }
 
 #panel-root[data-theme="cocos"] .pts-setting-card-head {
@@ -1090,6 +1319,10 @@ export const TERMINAL_PANEL_TEMPLATE = `
                 <button class="pts-btn" data-action="paste" title="Paste clipboard">Paste</button>
                 <button class="pts-btn" data-action="font-dec" title="Decrease font size">A-</button>
                 <button class="pts-btn" data-action="font-inc" title="Increase font size">A+</button>
+                <div class="pts-links-wrap">
+                    <button id="btn-links-menu" class="pts-btn" data-action="toggle-links-menu" title="Open detected files, Markdown reports &amp; links (or click/right-click links in terminal)">Files (0) ▾</button>
+                    <div id="pts-links-menu" class="pts-links-menu hidden"></div>
+                </div>
             </div>
             <span id="status-cwd" class="pts-toolbar-cwd"></span>
         </div>
@@ -1102,6 +1335,8 @@ export const TERMINAL_PANEL_TEMPLATE = `
     <div id="pts-view-terminal" class="pts-view-terminal">
         <div class="pts-term-stage">
             <div id="xterm-host" class="pts-xterm-host" tabindex="-1"></div>
+            <div id="pts-link-hover-pill" class="pts-link-hover-pill hidden"></div>
+            <div id="pts-context-menu" class="pts-context-menu hidden"></div>
             <div id="pts-empty-state" class="pts-empty-state hidden">
                 <div class="pts-empty-title">No Active Terminal Session</div>
                 <div class="pts-empty-sub">Create a shell or AI Agent TUI session rooted in your Cocos workspace.</div>
@@ -1235,6 +1470,7 @@ interface MountedTerminalEntry {
     wrapperEl: HTMLElement;
     term: any;
     fitAddon: any;
+    linkCollector: PtySessionLinkCollector;
     lastCols: number;
     lastRows: number;
 }
@@ -1258,6 +1494,10 @@ export class TerminalPanelController {
     private _disposed = false;
     private _terminalFocused = false;
     private _flashTimer: ReturnType<typeof setTimeout> | null = null;
+    private _linksRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+    private _hoveredLink: { target: string; displayName: string } | null = null;
+    private _lastMouseDownPos: { x: number; y: number; button: number } | null = null;
+    private _recorderCaptureListener: ((e: KeyboardEvent) => void) | null = null;
 
     constructor(root: HTMLElement) {
         this._root = root;
@@ -1313,6 +1553,12 @@ export class TerminalPanelController {
             clearTimeout(this._flashTimer);
             this._flashTimer = null;
         }
+        if (this._linksRefreshTimer) {
+            clearTimeout(this._linksRefreshTimer);
+            this._linksRefreshTimer = null;
+        }
+        this._hoveredLink = null;
+        this._detachRecorderListener();
         this._resizeObserver?.disconnect();
         this._resizeObserver = null;
         reportTerminalFocus(false);
@@ -1372,7 +1618,10 @@ export class TerminalPanelController {
     private _switchViewTab(view: 'terminal' | 'setting'): void {
         this._viewTab = view;
         this._closeCreateMenu();
-        this._recordingAction = null;
+        this._closeLinksMenu();
+        this._closeContextMenu();
+        this._hideLinkHover();
+        this._setRecordingAction(null);
 
         this._root.querySelectorAll('[data-view-tab]').forEach((el) => {
             el.classList.toggle('active', el.getAttribute('data-view-tab') === view);
@@ -1495,6 +1744,17 @@ export class TerminalPanelController {
 
         const { Terminal, FitAddon, WebLinksAddon } = loadXtermBundle();
         const themePalette = THEMES[this._settings.theme] || THEMES['catppuccin-mocha'];
+        const linkCollector = new PtySessionLinkCollector(40);
+
+        const entry: MountedTerminalEntry = {
+            info: { ...info },
+            wrapperEl,
+            term: null,
+            fitAddon: null,
+            linkCollector,
+            lastCols: info.cols || 80,
+            lastRows: info.rows || 24,
+        };
 
         const term = new Terminal({
             fontFamily: this._settings.fontFamily,
@@ -1506,24 +1766,54 @@ export class TerminalPanelController {
             theme: themePalette,
             allowProposedApi: true,
             macOptionIsMeta: true,
+            linkHandler: {
+                allowNonHttpProtocols: true,
+                activate: (ev: MouseEvent, uri: string) => {
+                    this._activateTerminalLink(entry, ev, uri);
+                },
+                hover: (_ev: MouseEvent, uri: string) => {
+                    this._showLinkHover(uri, extractDisplayName(uri));
+                },
+                leave: () => {
+                    this._hideLinkHover();
+                },
+            },
         });
 
         const fitAddon = new FitAddon();
-        const webLinksAddon = new WebLinksAddon((_event: any, uri: string) => {
-            openExternalLink(uri);
-        });
+        const webLinksAddon = new WebLinksAddon(
+            (ev: MouseEvent, uri: string) => {
+                this._activateTerminalLink(entry, ev, uri);
+            },
+            {
+                hover: (_ev: MouseEvent, uri: string) => {
+                    this._showLinkHover(uri, extractDisplayName(uri));
+                },
+                leave: () => {
+                    this._hideLinkHover();
+                },
+            }
+        );
         term.loadAddon(fitAddon);
         term.loadAddon(webLinksAddon);
+        term.registerLinkProvider(
+            createTerminalPathLinkProvider(term, {
+                collector: linkCollector,
+                onActivate: (ev: MouseEvent, target: string) => {
+                    this._activateTerminalLink(entry, ev, target);
+                },
+                onHover: (_ev: MouseEvent, target: string, displayName: string) => {
+                    this._showLinkHover(target, displayName);
+                },
+                onLeave: () => {
+                    this._hideLinkHover();
+                },
+            })
+        );
         term.open(wrapperEl);
 
-        const entry: MountedTerminalEntry = {
-            info: { ...info },
-            wrapperEl,
-            term,
-            fitAddon,
-            lastCols: info.cols || 80,
-            lastRows: info.rows || 24,
-        };
+        entry.term = term;
+        entry.fitAddon = fitAddon;
 
         term.attachCustomKeyEventHandler((ev: KeyboardEvent) => this._handleXtermKeyEvent(entry, ev));
         term.onData((data: string) => {
@@ -1534,6 +1824,7 @@ export class TerminalPanelController {
         });
 
         if (replayBuffer) {
+            linkCollector.pushChunk(replayBuffer);
             term.write(replayBuffer);
         }
 
@@ -1671,6 +1962,9 @@ export class TerminalPanelController {
         }
         this._renderEmptyAndTabs();
         this._updateStatusBar();
+        this._updateLinksButtonBadge();
+        this._hideLinkHover();
+        this._closeContextMenu();
         if (this._viewTab === 'terminal') {
             this._scheduleFit(this._renamingId === null);
         }
@@ -1753,6 +2047,7 @@ export class TerminalPanelController {
         } else {
             this._renderEmptyAndTabs();
             this._updateStatusBar();
+            this._updateLinksButtonBadge();
         }
     }
 
@@ -1776,12 +2071,7 @@ export class TerminalPanelController {
 
                 if (this._recordingAction) {
                     e.preventDefault();
-                    if (e.key === 'Escape') {
-                        this._recordingAction = null;
-                        this._renderKeybindingsList();
-                        return;
-                    }
-                    const chord = keyEventToChord({
+                    this._handleRecorderKeyInput({
                         key: e.key || '',
                         code: e.code || '',
                         ctrlKey: e.ctrlKey,
@@ -1789,11 +2079,6 @@ export class TerminalPanelController {
                         altKey: e.altKey,
                         metaKey: e.metaKey,
                     });
-                    if (chord) {
-                        this._draftKeybindings[this._recordingAction] = chord;
-                        this._recordingAction = null;
-                        this._renderKeybindingsList();
-                    }
                     return;
                 }
 
@@ -1907,7 +2192,48 @@ export class TerminalPanelController {
             if (!target.closest('.pts-create-wrap')) {
                 this._closeCreateMenu();
             }
-            if (target.classList.contains('pts-tab-rename-input')) {
+            if (!target.closest('.pts-links-wrap')) {
+                this._closeLinksMenu();
+            }
+            if (!target.closest('#pts-context-menu')) {
+                this._closeContextMenu();
+            }
+            if (target.classList.contains('pts-tab-rename-input') || target.id === 'pts-links-manual-input') {
+                return;
+            }
+
+            const openLinkBtn = target.closest('[data-open-link-target]') as HTMLElement | null;
+            if (openLinkBtn && openLinkBtn.dataset.openLinkTarget) {
+                this._closeLinksMenu();
+                this._closeContextMenu();
+                void this._openTerminalTarget(openLinkBtn.dataset.openLinkTarget);
+                return;
+            }
+
+            const revealLinkBtn = target.closest('[data-reveal-link-target]') as HTMLElement | null;
+            if (revealLinkBtn && revealLinkBtn.dataset.revealLinkTarget) {
+                this._closeLinksMenu();
+                this._closeContextMenu();
+                void this._revealTerminalTarget(revealLinkBtn.dataset.revealLinkTarget);
+                return;
+            }
+
+            if (target.closest('#pts-links-manual-btn')) {
+                const input = this._q<HTMLInputElement>('#pts-links-manual-input');
+                const val = input?.value?.trim() || '';
+                if (val) {
+                    this._closeLinksMenu();
+                    void this._openTerminalTarget(val);
+                }
+                return;
+            }
+
+            const ctxBtn = target.closest('[data-ctx-action]') as HTMLElement | null;
+            if (ctxBtn) {
+                const ctxAct = ctxBtn.dataset.ctxAction || '';
+                const ctxVal = ctxBtn.dataset.ctxTarget || '';
+                this._closeContextMenu();
+                this._handleContextAction(ctxAct, ctxVal);
                 return;
             }
 
@@ -1971,14 +2297,42 @@ export class TerminalPanelController {
             }
         });
 
+        const linksMenu = this._q<HTMLElement>('#pts-links-menu');
+        if (linksMenu) {
+            linksMenu.addEventListener('keydown', (ev: KeyboardEvent) => {
+                const input = ev.target as HTMLInputElement | null;
+                if (ev.key === 'Escape') {
+                    ev.preventDefault();
+                    this._closeLinksMenu();
+                    if (this._activeId) {
+                        this._entries.get(this._activeId)?.term.focus();
+                    }
+                    return;
+                }
+                if (input && input.id === 'pts-links-manual-input' && ev.key === 'Enter') {
+                    ev.preventDefault();
+                    const val = input.value.trim();
+                    if (val) {
+                        this._closeLinksMenu();
+                        void this._openTerminalTarget(val);
+                    }
+                }
+            });
+        }
+
         const host = this._q<HTMLElement>('#xterm-host');
         if (host) {
-            host.addEventListener('mousedown', () => {
+            host.addEventListener('mousedown', (ev: MouseEvent) => {
+                this._lastMouseDownPos = { x: ev.clientX, y: ev.clientY, button: ev.button };
+                if (ev.button === 0) {
+                    this._closeContextMenu();
+                    this._closeLinksMenu();
+                }
                 if (!this._activeId) {
                     return;
                 }
                 const entry = this._entries.get(this._activeId);
-                if (entry) {
+                if (entry && ev.button !== 2) {
                     requestAnimationFrame(() => {
                         if (!this._disposed && this._viewTab === 'terminal') {
                             entry.term.focus();
@@ -1989,16 +2343,12 @@ export class TerminalPanelController {
 
             host.addEventListener('contextmenu', (ev: MouseEvent) => {
                 ev.preventDefault();
+                ev.stopPropagation();
                 const entry = this._activeId ? this._entries.get(this._activeId) : undefined;
                 if (!entry) {
                     return;
                 }
-                if (entry.term.hasSelection()) {
-                    this._copyEntrySelection(entry);
-                } else {
-                    this._pasteToEntry(entry);
-                }
-                entry.term.focus();
+                this._showContextMenu(entry, ev);
             });
 
             host.addEventListener('focusin', () => {
@@ -2050,6 +2400,9 @@ export class TerminalPanelController {
                 const entry = this._entries.get(ev.id);
                 if (entry && typeof ev.data === 'string') {
                     entry.term.write(ev.data);
+                    if (entry.linkCollector.pushChunk(ev.data) && entry.info.id === this._activeId) {
+                        this._scheduleLinksUiUpdate();
+                    }
                 }
             })
         );
@@ -2095,7 +2448,14 @@ export class TerminalPanelController {
 
         this._unsubscribers.push(
             subscribeHostBroadcast<TerminalShortcutPayload>('shortcut', (payload) => {
-                if (this._disposed || !payload || !this._terminalFocused || this._viewTab !== 'terminal') {
+                if (this._disposed || !payload) {
+                    return;
+                }
+                if (this._recordingAction) {
+                    this._handleRecorderKeyInput(payload);
+                    return;
+                }
+                if (!this._terminalFocused || this._viewTab !== 'terminal') {
                     return;
                 }
                 const active = this._activeId ? this._entries.get(this._activeId) : undefined;
@@ -2150,7 +2510,12 @@ export class TerminalPanelController {
     private async _handleToolbarAction(action: string): Promise<void> {
         switch (action) {
             case 'toggle-create-menu':
+                this._closeLinksMenu();
                 this._toggleCreateMenu();
+                break;
+            case 'toggle-links-menu':
+                this._closeCreateMenu();
+                this._toggleLinksMenu();
                 break;
             case 'prev-tab':
                 this.activateTabRelative(-1);
@@ -2197,7 +2562,7 @@ export class TerminalPanelController {
                 break;
             case 'reset-keybindings':
                 this._draftKeybindings = { ...DEFAULT_KEYBINDINGS };
-                this._recordingAction = null;
+                this._setRecordingAction(null);
                 this._renderKeybindingsList();
                 this._setSettingStatus('Keybindings reset in draft — click Save & Apply.');
                 break;
@@ -2371,15 +2736,104 @@ export class TerminalPanelController {
     private _handleKeybindRowAction(action: string, name: TerminalKeyAction): void {
         if (!name) return;
         if (action === 'record') {
-            this._recordingAction = this._recordingAction === name ? null : name;
+            const nextAction = this._recordingAction === name ? null : name;
+            this._setRecordingAction(nextAction);
             this._renderKeybindingsList();
+            if (nextAction) {
+                this._setSettingStatus('Press key combination (e.g. Alt+Shift+L, Ctrl+Shift+V) or Esc to cancel.');
+                requestAnimationFrame(() => {
+                    if (this._disposed || this._recordingAction !== nextAction) return;
+                    const activeBtn = this._q<HTMLElement>(
+                        `[data-keybind-action="record"][data-keybind-name="${nextAction}"]`
+                    );
+                    activeBtn?.focus?.();
+                });
+            }
         } else if (action === 'clear') {
             this._draftKeybindings[name] = '';
             if (this._recordingAction === name) {
-                this._recordingAction = null;
+                this._setRecordingAction(null);
             }
             this._renderKeybindingsList();
         }
+    }
+
+    private _setRecordingAction(action: TerminalKeyAction | null): void {
+        this._recordingAction = action;
+        if (action) {
+            this._attachRecorderListener();
+            reportTerminalFocus(true);
+        } else {
+            this._detachRecorderListener();
+            if (!this._terminalFocused || this._viewTab !== 'terminal') {
+                reportTerminalFocus(false);
+            }
+        }
+    }
+
+    private _attachRecorderListener(): void {
+        if (this._recorderCaptureListener || typeof window === 'undefined') {
+            return;
+        }
+        this._recorderCaptureListener = (e: KeyboardEvent) => {
+            if (this._disposed || !this._recordingAction) {
+                return;
+            }
+            e.preventDefault();
+            e.stopPropagation();
+            e.stopImmediatePropagation?.();
+            this._handleRecorderKeyInput({
+                key: e.key || '',
+                code: e.code || '',
+                ctrlKey: e.ctrlKey,
+                shiftKey: e.shiftKey,
+                altKey: e.altKey,
+                metaKey: e.metaKey,
+            });
+        };
+        window.addEventListener('keydown', this._recorderCaptureListener, true);
+    }
+
+    private _detachRecorderListener(): void {
+        if (!this._recorderCaptureListener || typeof window === 'undefined') {
+            this._recorderCaptureListener = null;
+            return;
+        }
+        window.removeEventListener('keydown', this._recorderCaptureListener, true);
+        this._recorderCaptureListener = null;
+    }
+
+    private _handleRecorderKeyInput(keyLike: KeyInputLike): void {
+        const activeAction = this._recordingAction;
+        if (!activeAction) {
+            return;
+        }
+        const keyStr = String(keyLike.key || '');
+        if (keyStr === 'Escape' || keyLike.code === 'Escape') {
+            this._setRecordingAction(null);
+            this._renderKeybindingsList();
+            this._setSettingStatus('Key recording cancelled.');
+            return;
+        }
+        if (
+            keyStr === 'Control' ||
+            keyStr === 'Shift' ||
+            keyStr === 'Alt' ||
+            keyStr === 'Meta' ||
+            keyStr === 'AltGraph'
+        ) {
+            return;
+        }
+        const chord = keyEventToChord(keyLike);
+        if (!chord) {
+            this._setSettingStatus('Include Ctrl / Alt / Meta modifier (or press F1–F12, Esc to cancel).');
+            return;
+        }
+        this._draftKeybindings[activeAction] = chord;
+        this._setRecordingAction(null);
+        this._renderKeybindingsList();
+        const meta = KEYBINDING_CATALOG.find((m) => m.action === activeAction);
+        this._setSettingStatus(`Recorded "${chord}" for ${meta?.label || activeAction} — click Save & Apply.`);
     }
 
     private async _adjustFontSize(delta: number): Promise<void> {
@@ -2849,5 +3303,332 @@ export class TerminalPanelController {
                 this._updateStatusBar();
             }
         }, 1600);
+    }
+
+    private _activateTerminalLink(entry: MountedTerminalEntry, ev: MouseEvent | undefined, rawTarget: string): void {
+        if (!rawTarget) {
+            return;
+        }
+        if (ev && typeof ev.button === 'number' && ev.button !== 0) {
+            return;
+        }
+        if (ev && this._lastMouseDownPos && this._lastMouseDownPos.button === 0) {
+            const dist = Math.hypot(ev.clientX - this._lastMouseDownPos.x, ev.clientY - this._lastMouseDownPos.y);
+            if (dist > 5) {
+                return;
+            }
+        }
+        void this._openTerminalTarget(rawTarget, entry.info.cwd);
+    }
+
+    private async _openTerminalTarget(rawTarget: string, explicitCwd?: string): Promise<void> {
+        const active = this._activeId ? this._entries.get(this._activeId) : undefined;
+        const cwd = explicitCwd || active?.info.cwd;
+        const trimmed = String(rawTarget || '').trim();
+        if (!trimmed) {
+            return;
+        }
+        try {
+            const res = await requestOpenLink(trimmed, cwd);
+            if (res.ok) {
+                this._flashStatus(`Opened ${extractDisplayName(res.resolvedTarget)}`);
+            } else {
+                this._flashStatus(res.error || `Cannot open ${extractDisplayName(trimmed)}`);
+            }
+        } catch (err: any) {
+            this._flashStatus(`Open failed: ${err?.message || err}`);
+        }
+    }
+
+    private async _revealTerminalTarget(rawTarget: string, explicitCwd?: string): Promise<void> {
+        const active = this._activeId ? this._entries.get(this._activeId) : undefined;
+        const cwd = explicitCwd || active?.info.cwd;
+        try {
+            const res = await requestRevealLink(rawTarget, cwd);
+            if (res.ok) {
+                this._flashStatus(`Revealed ${extractDisplayName(res.resolvedTarget)}`);
+            } else {
+                this._flashStatus(res.error || `Not found: ${extractDisplayName(rawTarget)}`);
+            }
+        } catch (err: any) {
+            this._flashStatus(`Reveal failed: ${err?.message || err}`);
+        }
+    }
+
+    private _showLinkHover(target: string, displayName: string): void {
+        this._hoveredLink = { target, displayName };
+        const pill = this._q<HTMLElement>('#pts-link-hover-pill');
+        if (!pill) {
+            return;
+        }
+        const parsed = parseRawLinkInput(target);
+        const displayPath = parsed.localCandidate || parsed.cleanTarget;
+        pill.textContent = `Click to open: ${displayName} — ${displayPath}`;
+        pill.title = displayPath;
+        pill.classList.remove('hidden');
+    }
+
+    private _hideLinkHover(): void {
+        this._hoveredLink = null;
+        this._q('#pts-link-hover-pill')?.classList.add('hidden');
+    }
+
+    private _scheduleLinksUiUpdate(): void {
+        if (this._linksRefreshTimer) {
+            return;
+        }
+        this._linksRefreshTimer = setTimeout(() => {
+            this._linksRefreshTimer = null;
+            if (this._disposed) {
+                return;
+            }
+            this._updateLinksButtonBadge();
+            const menu = this._q<HTMLElement>('#pts-links-menu');
+            if (menu && !menu.classList.contains('hidden')) {
+                this._renderLinksMenu();
+            }
+        }, 120);
+    }
+
+    private _updateLinksButtonBadge(): void {
+        const btn = this._q<HTMLElement>('#btn-links-menu');
+        if (!btn) {
+            return;
+        }
+        const active = this._activeId ? this._entries.get(this._activeId) : undefined;
+        const count = active ? active.linkCollector.getRecentLinks().length : 0;
+        btn.textContent = `Files (${count}) ▾`;
+        btn.classList.toggle('has-links', count > 0);
+    }
+
+    private _toggleLinksMenu(): void {
+        const menu = this._q<HTMLElement>('#pts-links-menu');
+        if (!menu) {
+            return;
+        }
+        const willOpen = menu.classList.contains('hidden');
+        if (willOpen) {
+            this._renderLinksMenu();
+        }
+        menu.classList.toggle('hidden', !willOpen);
+        if (willOpen) {
+            requestAnimationFrame(() => {
+                if (!this._disposed) {
+                    this._q<HTMLInputElement>('#pts-links-manual-input')?.focus();
+                }
+            });
+        }
+    }
+
+    private _closeLinksMenu(): void {
+        this._q('#pts-links-menu')?.classList.add('hidden');
+    }
+
+    private _renderLinksMenu(): void {
+        const menu = this._q<HTMLElement>('#pts-links-menu');
+        if (!menu) {
+            return;
+        }
+        menu.innerHTML = '';
+
+        const active = this._activeId ? this._entries.get(this._activeId) : undefined;
+        const selectedRaw = active?.term?.hasSelection() ? active.term.getSelection().trim() : '';
+
+        const manualRow = document.createElement('div');
+        manualRow.className = 'pts-links-manual-row';
+        const input = document.createElement('input');
+        input.id = 'pts-links-manual-input';
+        input.className = 'pts-links-manual-input';
+        input.type = 'text';
+        input.placeholder = 'Paste file path or file:/// URI & Enter...';
+        if (selectedRaw && selectedRaw.length < 260 && !selectedRaw.includes('\n')) {
+            input.value = selectedRaw;
+        }
+        const openManualBtn = document.createElement('button');
+        openManualBtn.id = 'pts-links-manual-btn';
+        openManualBtn.type = 'button';
+        openManualBtn.className = 'pts-btn compact primary';
+        openManualBtn.textContent = 'Open';
+        manualRow.appendChild(input);
+        manualRow.appendChild(openManualBtn);
+        menu.appendChild(manualRow);
+
+        const links: RecentTerminalLink[] = active ? active.linkCollector.getRecentLinks() : [];
+        if (links.length === 0) {
+            const empty = document.createElement('div');
+            empty.className = 'pts-links-empty';
+            empty.textContent = 'No file paths or links captured in this session yet.';
+            menu.appendChild(empty);
+            return;
+        }
+
+        // Prioritize Markdown artifacts & local files slightly while preserving recency within groups
+        const ordered = links.slice().sort((a, b) => {
+            const score = (k: RecentTerminalLink['kind']) => (k === 'markdown' ? 0 : k === 'url' ? 2 : 1);
+            const diff = score(a.kind) - score(b.kind);
+            return diff !== 0 ? diff : b.timestamp - a.timestamp;
+        });
+
+        const head = document.createElement('div');
+        head.className = 'pts-menu-section';
+        head.textContent = `Recent Files & Links (${ordered.length})`;
+        menu.appendChild(head);
+
+        for (const item of ordered) {
+            const row = document.createElement('div');
+            row.className = 'pts-link-row';
+
+            const openBtn = document.createElement('button');
+            openBtn.type = 'button';
+            openBtn.className = 'pts-link-open-btn';
+            openBtn.dataset.openLinkTarget = item.target;
+            openBtn.title = `Click to open: ${item.target}`;
+
+            const badge = document.createElement('span');
+            badge.className = `pts-link-badge ${item.kind}`;
+            badge.textContent =
+                item.kind === 'markdown'
+                    ? 'MD'
+                    : item.kind === 'url'
+                      ? 'URL'
+                      : item.kind === 'folder'
+                        ? 'DIR'
+                        : 'FILE';
+
+            const main = document.createElement('div');
+            main.className = 'pts-link-row-main';
+            const title = document.createElement('span');
+            title.className = 'pts-link-row-title';
+            title.textContent = item.rawLabel && item.rawLabel !== item.displayName
+                ? `${item.rawLabel} (${item.displayName})`
+                : item.displayName;
+            const sub = document.createElement('span');
+            sub.className = 'pts-link-row-path';
+            sub.textContent = item.target;
+            main.appendChild(title);
+            main.appendChild(sub);
+
+            openBtn.appendChild(badge);
+            openBtn.appendChild(main);
+            row.appendChild(openBtn);
+
+            if (item.kind !== 'url') {
+                const revealBtn = document.createElement('button');
+                revealBtn.type = 'button';
+                revealBtn.className = 'pts-btn compact';
+                revealBtn.dataset.revealLinkTarget = item.target;
+                revealBtn.title = 'Reveal in Explorer';
+                revealBtn.textContent = 'Dir';
+                row.appendChild(revealBtn);
+            }
+
+            menu.appendChild(row);
+        }
+    }
+
+    private _showContextMenu(entry: MountedTerminalEntry, ev: MouseEvent): void {
+        const menu = this._q<HTMLElement>('#pts-context-menu');
+        const stage = this._q<HTMLElement>('.pts-term-stage');
+        if (!menu || !stage) {
+            return;
+        }
+        this._closeLinksMenu();
+        this._closeCreateMenu();
+        menu.innerHTML = '';
+
+        const selection = entry.term.hasSelection() ? entry.term.getSelection().trim() : '';
+        const hovered = this._hoveredLink;
+        const resolvedCandidate = hovered
+            ? hovered.target
+            : selection && selection.length < 400 && !selection.includes('\r\n\r\n')
+              ? selection.replace(/\r?\n/g, '').trim()
+              : '';
+        const candidateLabel = hovered
+            ? hovered.displayName
+            : resolvedCandidate
+              ? extractDisplayName(resolvedCandidate)
+              : '';
+
+        const addItem = (label: string, action: string, targetVal?: string) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'pts-context-item';
+            btn.dataset.ctxAction = action;
+            if (targetVal) {
+                btn.dataset.ctxTarget = targetVal;
+            }
+            btn.textContent = label;
+            menu.appendChild(btn);
+        };
+        const addSep = () => {
+            const sep = document.createElement('div');
+            sep.className = 'pts-context-sep';
+            menu.appendChild(sep);
+        };
+
+        if (resolvedCandidate) {
+            const shortLabel = candidateLabel.length > 34 ? `${candidateLabel.slice(0, 31)}...` : candidateLabel;
+            addItem(`Open "${shortLabel}"`, 'open-link', resolvedCandidate);
+            if (!/^https?:\/\//i.test(resolvedCandidate)) {
+                addItem('Reveal in Explorer', 'reveal-link', resolvedCandidate);
+            }
+            addItem('Copy Path / Link', 'copy-text', resolvedCandidate);
+            addSep();
+        }
+
+        if (entry.term.hasSelection()) {
+            addItem('Copy Selection', 'copy-selection');
+        }
+        addItem('Paste', 'paste');
+
+        const linkCount = entry.linkCollector.getRecentLinks().length;
+        if (linkCount > 0) {
+            addSep();
+            addItem(`Open Recent Files (${linkCount})...`, 'open-files-menu');
+        }
+
+        menu.classList.remove('hidden');
+        const stageRect = stage.getBoundingClientRect();
+        const relX = ev.clientX - stageRect.left;
+        const relY = ev.clientY - stageRect.top;
+        menu.style.left = `${Math.max(4, Math.min(stageRect.width - 210, relX))}px`;
+        menu.style.top = `${Math.max(4, Math.min(stageRect.height - 160, relY))}px`;
+    }
+
+    private _closeContextMenu(): void {
+        this._q('#pts-context-menu')?.classList.add('hidden');
+    }
+
+    private _handleContextAction(action: string, targetVal: string): void {
+        const entry = this._activeId ? this._entries.get(this._activeId) : undefined;
+        switch (action) {
+            case 'open-link':
+                if (targetVal) {
+                    void this._openTerminalTarget(targetVal, entry?.info.cwd);
+                }
+                break;
+            case 'reveal-link':
+                if (targetVal) {
+                    void this._revealTerminalTarget(targetVal, entry?.info.cwd);
+                }
+                break;
+            case 'copy-text':
+                if (targetVal && writeClipboardText(targetVal)) {
+                    this._flashStatus('Copied link');
+                }
+                break;
+            case 'copy-selection':
+                this._copyEntrySelection(entry);
+                break;
+            case 'paste':
+                this._pasteToEntry(entry);
+                break;
+            case 'open-files-menu':
+                this._toggleLinksMenu();
+                return;
+            default:
+                break;
+        }
+        entry?.term.focus();
     }
 }

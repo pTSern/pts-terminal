@@ -130,6 +130,11 @@ async function runTests() {
     assert.ok(panel3x.template.includes('value="cocos"'));
     assert.ok(panel2x.style.includes('.xterm'));
     assert.ok(panel2x.style.includes('[data-theme="cocos"]') && panel2x.style.includes('#2b2b2b'));
+    assert.ok(panel2x.template.includes('id="btn-links-menu"'));
+    assert.ok(panel2x.template.includes('id="pts-links-menu"'));
+    assert.ok(panel2x.template.includes('id="pts-link-hover-pill"'));
+    assert.ok(panel2x.template.includes('id="pts-context-menu"'));
+    assert.ok(!panel2x.style.includes(':has(') && !panel2x.style.includes('inset:'), 'CSS must stay Chromium 87 safe');
 
     // Verify Cocos 2.4.x panelInfo discovery (pts-terminal.default when "panels" exists in package.json)
     assert.strictEqual(mainMod.messages['pts-terminal:open-panel'], undefined, 'No duplicate prefixed 2.x open-panel key');
@@ -199,7 +204,23 @@ async function runTests() {
     assert.deepStrictEqual(claudeProfile.args, ['--add-dir', rootDir]);
 
     const keybindingsMod = require(path.join(rootDir, 'dist', 'core', 'keybindings.js'));
+    assert.strictEqual(keybindingsMod.DEFAULT_KEYBINDINGS.nextTab, 'Alt+Shift+L');
+    assert.strictEqual(keybindingsMod.DEFAULT_KEYBINDINGS.prevTab, 'Alt+Shift+H');
+    assert.strictEqual(keybindingsMod.DEFAULT_KEYBINDINGS.newTab, 'Alt+Shift+N');
+    assert.strictEqual(keybindingsMod.DEFAULT_KEYBINDINGS.closeTab, 'Alt+Shift+Q');
+    assert.strictEqual(keybindingsMod.DEFAULT_KEYBINDINGS.renameTab, 'Alt+Shift+R');
+    assert.strictEqual(keybindingsMod.DEFAULT_KEYBINDINGS.copy, 'Ctrl+Shift+C');
+    assert.strictEqual(keybindingsMod.DEFAULT_KEYBINDINGS.paste, 'Ctrl+Shift+V');
+    assert.strictEqual(keybindingsMod.DEFAULT_KEYBINDINGS.zoomIn, 'Ctrl+=');
+    assert.strictEqual(keybindingsMod.DEFAULT_KEYBINDINGS.zoomOut, 'Ctrl+-');
+    assert.strictEqual(keybindingsMod.DEFAULT_KEYBINDINGS.zoomReset, 'Ctrl+0');
     assert.strictEqual(keybindingsMod.normalizeKeyChord('ctrl + shift + tab'), 'Ctrl+Shift+Tab');
+    assert.strictEqual(keybindingsMod.normalizeKeyChord('Alt+Shift+l'), 'Alt+Shift+L');
+    assert.strictEqual(keybindingsMod.normalizeKeyChord('Ctrl+SHIFT+V'), 'Ctrl+Shift+V');
+    assert.strictEqual(
+        keybindingsMod.keyEventToChord({ key: 'Dead', code: 'KeyL', altKey: true, shiftKey: true }),
+        'Alt+Shift+L'
+    );
     const customKb = keybindingsMod.sanitizeKeybindings({ nextTab: 'Ctrl+Alt+N', closeTab: '' });
     assert.strictEqual(customKb.nextTab, 'Ctrl+Alt+N');
     assert.strictEqual(customKb.closeTab, '');
@@ -208,7 +229,7 @@ async function runTests() {
         'nextTab'
     );
     assert.strictEqual(
-        keybindingsMod.matchKeybinding({ key: ']', altKey: true }, keybindingsMod.DEFAULT_KEYBINDINGS),
+        keybindingsMod.matchKeybinding({ key: 'L', altKey: true, shiftKey: true }, keybindingsMod.DEFAULT_KEYBINDINGS),
         'nextTab'
     );
     assert.strictEqual(keybindingsMod.getRelativeTabId(['a', 'b', 'c'], 'c', 1), 'a');
@@ -283,6 +304,132 @@ async function runTests() {
             );
             const agyRes = await waitForOutputAndExit(manager, agyCheck.id, '.', 12000);
             console.log(`           agy --version output: ${agyRes.collected.trim().replace(/\r?\n/g, ' | ')}`);
+        }
+
+        console.log('[test 7/7] Checking file/URL/OSC-8/wrapped link detection & Windows shell.openPath opener ...');
+        const os = require('os');
+        const linkDet = require(path.join(rootDir, 'dist', 'core', 'link-detector.js'));
+        const linkOpener = require(path.join(rootDir, 'dist', 'main', 'link-opener.js'));
+        const { createTerminalPathLinkProvider } = require(path.join(rootDir, 'dist', 'panel', 'link-provider.js'));
+
+        // Markdown link with %20 spaces + #L fragment
+        const mdSample = 'Summary: [Report.md](file:///C:/Users/Wild%20Boar%20PC/docs/Report.md#L10-L20)';
+        const mdMatches = linkDet.extractLinksFromText(mdSample);
+        assert.ok(mdMatches.some((m) => m.kind === 'markdown' && m.target.includes('file:///C:/Users/Wild%20Boar%20PC/docs/Report.md#L10-L20')));
+
+        // Unquoted Windows path containing spaces must stop at extension without eating prose or adjacent path
+        const multiPathLine = 'Check C:\\Users\\Wild Boar PC\\docs\\my note.md and src/main.ts:12 ok';
+        const multiMatches = linkDet.extractLinksFromText(multiPathLine);
+        assert.strictEqual(multiMatches.length, 2, `Expected 2 separate path matches, got ${JSON.stringify(multiMatches)}`);
+        assert.strictEqual(multiMatches[0].target, 'C:\\Users\\Wild Boar PC\\docs\\my note.md');
+        assert.strictEqual(multiMatches[1].target, 'src/main.ts:12');
+
+        // Strip trailing box borders and join split TUI segments
+        const joinedBox = linkDet.joinSplitPathSegments(
+            '│ C:\\Users\\Wild Boar PC\\.gemini\\antigravity-cli\\   │',
+            '│ brain\\Summary.md                                      │'
+        );
+        assert.strictEqual(joinedBox, 'C:\\Users\\Wild Boar PC\\.gemini\\antigravity-cli\\brain\\Summary.md');
+
+        // OSC 8 stream chunk extraction + basename recall
+        const collector = new linkDet.PtySessionLinkCollector(20);
+        collector.pushChunk('\x1b]8;;file:///C:/Users/Wild%20Boar%20PC/');
+        collector.pushChunk('Summary.md\x07Summary.md\x1b]8;;\x07\r\n');
+        const recent = collector.getRecentLinks();
+        assert.ok(recent.some((r) => r.displayName === 'Summary.md' && r.target.includes('Wild Boar PC')));
+        const baseMatches = linkDet.extractLinksFromText('Open Summary.md now', {
+            includeHttp: false,
+            knownBasenames: collector.getKnownBasenames(),
+        });
+        assert.strictEqual(baseMatches.length, 1);
+        assert.strictEqual(baseMatches[0].displayName, 'Summary.md');
+
+        // Wrapped buffer range calculation (isWrapped + spaces)
+        const fakeRows = [
+            '│ See C:\\Users\\Wild Boar ',
+            'PC\\docs\\Notes.md',
+        ];
+        const fakeBuffer = {
+            length: fakeRows.length,
+            getNullCell: () => {
+                let ch = ' ';
+                let w = 1;
+                let code = 32;
+                return {
+                    _set(c, width) { ch = c; w = width; code = c ? c.charCodeAt(0) : 0; },
+                    getChars: () => ch,
+                    getWidth: () => w,
+                    getCode: () => code,
+                };
+            },
+            getLine(idx) {
+                if (idx < 0 || idx >= fakeRows.length) return null;
+                const rowText = fakeRows[idx];
+                return {
+                    isWrapped: idx === 1,
+                    length: rowText.length,
+                    translateToString: () => rowText,
+                    getCell(col, out) {
+                        out._set(rowText[col] || '', 1);
+                        return out;
+                    },
+                };
+            },
+        };
+        let activatedTarget = '';
+        const provider = createTerminalPathLinkProvider(
+            { cols: 80, buffer: { active: fakeBuffer } },
+            {
+                collector,
+                onActivate: (_ev, target) => { activatedTarget = target; },
+            }
+        );
+        let provided = [];
+        provider.provideLinks(2, (res) => { provided = res || []; });
+        assert.strictEqual(provided.length, 1, `Expected wrapped link across rows 1..2, got ${JSON.stringify(provided)}`);
+        assert.strictEqual(provided[0].range.start.y, 1);
+        assert.strictEqual(provided[0].range.end.y, 2);
+        provided[0].activate({});
+        assert.strictEqual(activatedTarget, 'C:\\Users\\Wild Boar PC\\docs\\Notes.md');
+
+        // Main-process resolution & shell.openPath / showItemInFolder / openExternal dispatch
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pts-term-link-'));
+        try {
+            const spacedDir = path.join(tmpDir, 'Wild Boar Folder');
+            fs.mkdirSync(spacedDir, { recursive: true });
+            const mdFile = path.join(spacedDir, 'Guide Note.md');
+            fs.writeFileSync(mdFile, '# Test', 'utf-8');
+
+            const fileUri = `file:///${mdFile.replace(/\\/g, '/').replace(/ /g, '%20')}#L3-L5`;
+            let openedPath = '';
+            let revealedPath = '';
+            let openedExt = '';
+            const shellAdapter = {
+                openPath: async (p) => { openedPath = p; return ''; },
+                showItemInFolder: (p) => { revealedPath = p; },
+                openExternal: async (u) => { openedExt = u; },
+            };
+
+            const openRes = await linkOpener.openResolvedTarget(fileUri, { cwd: tmpDir, projectRoot: tmpDir, shellAdapter });
+            assert.strictEqual(openRes.ok, true);
+            assert.strictEqual(openRes.kind, 'file');
+            assert.strictEqual(openRes.line, 3);
+            assert.strictEqual(openedPath, path.resolve(mdFile));
+
+            const relRes = await linkOpener.openResolvedTarget('Wild Boar Folder\\Guide Note.md', {
+                cwd: tmpDir,
+                projectRoot: tmpDir,
+                reveal: true,
+                shellAdapter,
+            });
+            assert.strictEqual(relRes.ok, true);
+            assert.strictEqual(revealedPath, path.resolve(mdFile));
+
+            const urlRes = await linkOpener.openResolvedTarget('https://docs.cocos.com/', { shellAdapter });
+            assert.strictEqual(urlRes.ok, true);
+            assert.strictEqual(openedExt, 'https://docs.cocos.com/');
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
         }
 
         console.log('[pts-terminal] All tests passed!');
