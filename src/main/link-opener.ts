@@ -114,6 +114,27 @@ function discoverRecentArtifactDirs(maxDirs = 12): string[] {
     return roots;
 }
 
+function discoverGlobalConfigRoots(): string[] {
+    const roots: string[] = [];
+    const geminiDir = path.join(os.homedir(), '.gemini');
+    try {
+        if (fs.existsSync(geminiDir)) {
+            roots.push(geminiDir);
+            const resolvedGemini = fs.realpathSync(geminiDir);
+            if (resolvedGemini && !roots.includes(resolvedGemini)) {
+                roots.push(resolvedGemini);
+            }
+            const geminiParent = path.dirname(resolvedGemini);
+            if (geminiParent && fs.existsSync(geminiParent) && !roots.includes(geminiParent)) {
+                roots.push(geminiParent);
+            }
+        }
+    } catch {
+        // Ignore inaccessible global config roots.
+    }
+    return roots;
+}
+
 /**
  * Resolves a local file:// URI, absolute path, relative path, or standalone artifact filename to an existing disk path.
  */
@@ -152,7 +173,7 @@ export function resolveLocalTarget(
         return null;
     }
 
-    // 2. Relative path or bare filename resolution against session cwd, project root, and recent brain dirs
+    // 2. Relative path or bare filename resolution against session cwd, project root, brain artifacts, and ~/.gemini
     const searchRoots: string[] = [];
     const pushRoot = (dir?: string) => {
         if (dir && fs.existsSync(dir) && !searchRoots.includes(dir)) {
@@ -171,6 +192,9 @@ export function resolveLocalTarget(
     if (isBareFilename) {
         for (const artifactDir of discoverRecentArtifactDirs()) {
             pushRoot(artifactDir);
+        }
+        for (const cfgRoot of discoverGlobalConfigRoots()) {
+            pushRoot(cfgRoot);
         }
     }
 

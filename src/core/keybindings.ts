@@ -256,3 +256,30 @@ export function getRelativeTabId(tabOrder: string[], activeId: string | null, de
     const nextIdx = (idx + delta + tabOrder.length) % tabOrder.length;
     return tabOrder[nextIdx];
 }
+
+export interface PastePayloadOptions {
+    bracketedPasteMode?: boolean;
+    profileKind?: 'shell' | 'ai-agent';
+}
+
+/**
+ * Formats clipboard text for PTY injection without triggering accidental Enter submissions.
+ * On Windows ConPTY, `\r` inside `\x1b[200~...\x1b[201~` is interpreted as Submit by Ink/CLI TUIs,
+ * whereas `\n` (LF) with trailing newlines stripped inserts text cleanly without submitting.
+ */
+export function formatTerminalPastePayload(rawText: string, options?: PastePayloadOptions): string {
+    const normalized = String(rawText || '')
+        .replace(/\r\n/g, '\n')
+        .replace(/\r/g, '\n')
+        .replace(/\n+$/, '');
+    if (!normalized) {
+        return '';
+    }
+    if (options?.bracketedPasteMode) {
+        return `\x1b[200~${normalized}\x1b[201~`;
+    }
+    if (options?.profileKind === 'ai-agent') {
+        return normalized.replace(/\n/g, '\x1b\r');
+    }
+    return normalized.replace(/\n/g, ' ');
+}

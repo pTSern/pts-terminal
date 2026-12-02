@@ -357,43 +357,134 @@ export function extractLinksFromText(
 /**
  * Strips ANSI/VT escape sequences for path scanning.
  */
+const ESCAPE_CSI_CUF_RE = /\x1b\[(\d*)C/g;
+const ESCAPE_CSI_CURSOR_POS_RE = /\x1b\[\d*(?:;\d+)*[Hf]/g;
+
+/**
+ * Strips ANSI/VT escape sequences for path scanning while preserving Ink cursor spacing and row breaks.
+ */
 export function stripTerminalEscapes(text: string): string {
-    return String(text || '').replace(ESCAPE_ANSI_RE, '');
+    return String(text || '')
+        .replace(ESCAPE_CSI_CUF_RE, (_m, n) => ' '.repeat(Math.max(1, Math.min(8, Number(n || 1)))))
+        .replace(ESCAPE_CSI_CURSOR_POS_RE, '\n')
+        .replace(ESCAPE_ANSI_RE, '');
+}
+
+export interface MultiLinePathJoinResult {
+    target: string;
+    startRow: number;
+    endRow: number;
+    targetSegmentStart: number;
+    targetSegmentEnd: number;
+}
+
+const COMPLETE_PATH_EXT_RE = new RegExp(
+    `\\.(?:${KNOWN_FILE_EXT_PATTERN})(?:#L\\d+(?:C\\d+)?(?:-L?\\d+(?:C\\d+)?)?|:\\d+(?::\\d+)?)?$`,
+    'i'
+);
+const SPLIT_PREFIX_END_RE = /(?:^|[\s(\[<'"`|│┃=,:])((?:file:\/\/\/[^\s"'<>|*?`()\[\]]+|[A-Za-z]:[\\/][^\r\n<>|*?`"'()\[\];:]{1,}))$/i;
+const SPLIT_CONT_EXT_RE = new RegExp(
+    `^([│┃║\\s]*)([^\\r\\n<>|*?\`"'()\\[\\];:]+?\\.(?:${KNOWN_FILE_EXT_PATTERN})(?:#L\\d+(?:C\\d+)?(?:-L?\\d+(?:C\\d+)?)?|:\\d+(?::\\d+)?)?)(?=$|[\\s)\\]>"'\`,;|│┃])`,
+    'i'
+);
+const SPLIT_CONT_TOKEN_RE = /^([│┃║\s]*)([^\s"'<>|*?`()\[\];:]+)/;
+
+function isCompleteJoinedTarget(raw: string): boolean {
+    const parsed = parseRawLinkInput(raw);
+    const candidate = parsed.localCandidate || parsed.cleanTarget;
+    return COMPLETE_PATH_EXT_RE.test(candidate) || COMPLETE_PATH_EXT_RE.test(parsed.cleanTarget);
+}
+
+/**
+ * Joins a path or file:/// URI split across 2..6 hard-wrapped terminal/TUI box rows covering targetRowIndex.
+ */
+export function joinMultiLinePathSegments(
+    rows: string[],
+    targetRowIndex: number,
+    maxSpan = 6
+): MultiLinePathJoinResult | null {
+    if (!Array.isArray(rows) || targetRowIndex < 0 || targetRowIndex >= rows.length) {
+        return null;
+    }
+
+    const minStart = Math.max(0, targetRowIndex - (maxSpan - 1));
+    for (let startRow = minStart; startRow <= targetRowIndex; startRow++) {
+        const trimmedStart = String(rows[startRow] || '').replace(/[│┃║\s]+$/g, '');
+        const prefixMatch = SPLIT_PREFIX_END_RE.exec(trimmedStart);
+        if (!prefixMatch) {
+            continue;
+        }
+        const prefix = prefixMatch[1];
+        if (isCompleteJoinedTarget(prefix)) {
+            continue;
+        }
+
+        const prefixOffset = trimmedStart.length - prefix.length;
+        const segmentMap = new Map<number, { start: number; end: number }>();
+        segmentMap.set(startRow, { start: prefixOffset, end: trimmedStart.length });
+
+        let combined = prefix;
+        const maxEnd = Math.min(rows.length - 1, startRow + maxSpan - 1);
+        for (let r = startRow + 1; r <= maxEnd; r++) {
+            const rawRow = String(rows[r] || '');
+            const trimmedRight = rawRow.replace(/[│┃║\s]+$/g, '');
+            const extMatch = SPLIT_CONT_EXT_RE.exec(trimmedRight);
+            if (extMatch) {
+                const segStart = extMatch[1].length;
+                const segText = extMatch[2];
+                combined += segText;
+                segmentMap.set(r, { start: segStart, end: segStart + segText.length });
+                const finalized = trimTrailingMatchedDelimiter(combined);
+                const seg = segmentMap.get(targetRowIndex);
+                if (r >= targetRowIndex && seg && (isCompleteJoinedTarget(finalized) || /^file:\/\/\//i.test(finalized))) {
+                    return {
+                        target: finalized,
+                        startRow,
+                        endRow: r,
+                        targetSegmentStart: seg.start,
+                        targetSegmentEnd: seg.end,
+                    };
+                }
+                break;
+            }
+
+            const tokMatch = SPLIT_CONT_TOKEN_RE.exec(trimmedRight);
+            if (!tokMatch) {
+                break;
+            }
+            const segStart = tokMatch[1].length;
+            const segText = tokMatch[2];
+            const segEnd = segStart + segText.length;
+            const reachesRowEnd = segEnd === trimmedRight.length;
+            combined += segText;
+            segmentMap.set(r, { start: segStart, end: segEnd });
+
+            if (!reachesRowEnd) {
+                const finalized = trimTrailingMatchedDelimiter(combined);
+                const seg = segmentMap.get(targetRowIndex);
+                if (r >= targetRowIndex && seg && (isCompleteJoinedTarget(finalized) || /^file:\/\/\//i.test(finalized))) {
+                    return {
+                        target: finalized,
+                        startRow,
+                        endRow: r,
+                        targetSegmentStart: seg.start,
+                        targetSegmentEnd: seg.end,
+                    };
+                }
+                break;
+            }
+        }
+    }
+
+    return null;
 }
 
 /**
  * Checks whether two adjacent TUI lines look like a wrapped path or file:/// URI broken across rows.
  */
 export function joinSplitPathSegments(prevSegment: string, nextSegment: string): string | null {
-    const prev = String(prevSegment || '').replace(/[│┃║\s]+$/g, '');
-    const next = String(nextSegment || '').replace(/^[│┃║\s]+/g, '');
-    if (!prev || !next) {
-        return null;
-    }
-
-    const prefixMatch = /(?:^|[\s(\[<'"`|│┃=,:])((?:file:\/\/\/[^\s"'<>|*?`()\[\]]+|[A-Za-z]:[\\/][^\r\n<>|*?`"'()\[\];:]{2,}))$/i.exec(
-        prev
-    );
-    if (!prefixMatch) {
-        return null;
-    }
-
-    const extContRe = new RegExp(
-        `^([^\\r\\n<>|*?\`"'()\\[\\];:]+?\\.(?:${KNOWN_FILE_EXT_PATTERN})(?:#L\\d+(?:C\\d+)?(?:-L?\\d+(?:C\\d+)?)?|:\\d+(?::\\d+)?)?)(?=$|[\\s)\\]>"'\`,;|│┃])`,
-        'i'
-    );
-    const contMatch = extContRe.exec(next) || /^([^\s"'<>|*?`()\[\]]+)/.exec(next);
-    if (!contMatch) {
-        return null;
-    }
-
-    const combined = `${prefixMatch[1]}${contMatch[1]}`;
-    const parsed = parseRawLinkInput(combined);
-    const candidate = parsed.localCandidate || parsed.cleanTarget;
-    if (new RegExp(`\\.(?:${KNOWN_FILE_EXT_PATTERN})$`, 'i').test(candidate) || /^file:\/\/\//i.test(combined)) {
-        return trimTrailingMatchedDelimiter(combined);
-    }
-    return null;
+    const joined = joinMultiLinePathSegments([prevSegment, nextSegment], 1, 2);
+    return joined ? joined.target : null;
 }
 
 /**
@@ -406,7 +497,7 @@ export class PtySessionLinkCollector {
     private readonly _labelMap = new Map<string, string>();
     private _oscBuffer = '';
     private _plainLineTail = '';
-    private _prevCleanLine = '';
+    private _recentCleanLines: string[] = [];
 
     constructor(maxItems = 40) {
         this._maxItems = Math.max(10, maxItems);
@@ -487,7 +578,7 @@ export class PtySessionLinkCollector {
         this._labelMap.clear();
         this._oscBuffer = '';
         this._plainLineTail = '';
-        this._prevCleanLine = '';
+        this._recentCleanLines.length = 0;
     }
 
     private _scanLine(line: string, partial = false): boolean {
@@ -498,14 +589,16 @@ export class PtySessionLinkCollector {
                 changed = true;
             }
         }
-        if (!partial && this._prevCleanLine) {
-            const joined = joinSplitPathSegments(this._prevCleanLine, line);
-            if (joined && this._recordLink(joined)) {
-                changed = true;
-            }
+        const windowRows = this._recentCleanLines.concat(line);
+        const joined = joinMultiLinePathSegments(windowRows, windowRows.length - 1, 6);
+        if (joined && this._recordLink(joined.target)) {
+            changed = true;
         }
         if (!partial) {
-            this._prevCleanLine = line;
+            this._recentCleanLines.push(line);
+            if (this._recentCleanLines.length > 5) {
+                this._recentCleanLines.shift();
+            }
         }
         return changed;
     }

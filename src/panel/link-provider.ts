@@ -1,9 +1,18 @@
 import {
     extractDisplayName,
     extractLinksFromText,
-    joinSplitPathSegments,
+    joinMultiLinePathSegments,
     PtySessionLinkCollector,
 } from '../core/link-detector';
+
+const WELL_KNOWN_DOC_BASENAMES: ReadonlyArray<[string, string]> = [
+    ['gemini.md', 'GEMINI.md'],
+    ['install.md', 'Install.md'],
+    ['agents.md', 'AGENTS.md'],
+    ['cocos.md', 'COCOS.md'],
+    ['claude.md', 'CLAUDE.md'],
+    ['readme.md', 'README.md'],
+];
 
 export interface TerminalPathLinkCallbacks {
     collector: PtySessionLinkCollector;
@@ -141,78 +150,52 @@ export function createTerminalPathLinkProvider(term: any, callbacks: TerminalPat
             const combinedText = chars.join('');
             const links: any[] = [];
 
-            // Detect hard-wrapped path halves across TUI box borders FIRST (`│ prefix │` + `│ suffix │`)
-            // so partial single-line tokens on row 1 do not shadow the complete joined path.
-            if (currentRowData && currentRowData.text.trim()) {
-                const curText = currentRowData.text;
-                if (targetRow > 0) {
-                    const prevLine = buffer.getLine(targetRow - 1);
-                    if (prevLine && !buffer.getLine(targetRow)?.isWrapped) {
-                        const prevText = prevLine.translateToString(true);
-                        const joined = joinSplitPathSegments(prevText, curText);
-                        const contMatch = /^([│┃║\s]*)([^\s"'<>|*?`()\[\]]+)/.exec(curText);
-                        if (joined && contMatch) {
-                            const startIdx = contMatch[1].length;
-                            const cleanCont = contMatch[2].replace(/[.,;!?`'">]+$/, '');
-                            const endIdx = startIdx + cleanCont.length - 1;
-                            if (startIdx >= 0 && endIdx >= startIdx && endIdx < currentRowData.positions.length) {
-                                const range = {
-                                    start: currentRowData.positions[startIdx],
-                                    end: currentRowData.positions[endIdx],
-                                };
-                                if (!overlapsExisting(links, range)) {
-                                    const disp = extractDisplayName(joined);
-                                    links.push({
-                                        range,
-                                        text: joined,
-                                        decorations: { pointerCursor: true, underline: true },
-                                        activate: (ev: MouseEvent) => callbacks.onActivate(ev, joined, disp),
-                                        hover: (ev: MouseEvent) => callbacks.onHover?.(ev, joined, disp),
-                                        leave: (ev: MouseEvent) => callbacks.onLeave?.(ev),
-                                    });
-                                }
-                            }
-                        }
+            // Detect hard-wrapped path segments across 2..6 TUI box rows FIRST (`│ prefix │` + `│ mid │` + `│ suffix │`)
+            // so partial single-line tokens on any row do not shadow the complete joined path.
+            if (currentRowData && currentRowData.text.trim() && !buffer.getLine(targetRow)?.isWrapped) {
+                const winFirst = Math.max(0, targetRow - 5);
+                const winLast = Math.min(buffer.length - 1, targetRow + 5);
+                const windowTexts: string[] = [];
+                let targetWinIdx = -1;
+                for (let r = winFirst; r <= winLast; r++) {
+                    const rowInfo = r === targetRow ? currentRowData : readRowWithPositions(buffer, r, maxCols, nullCell);
+                    if (r === targetRow) {
+                        targetWinIdx = windowTexts.length;
                     }
+                    windowTexts.push(rowInfo ? rowInfo.text : '');
                 }
-
-                if (targetRow + 1 < buffer.length) {
-                    const nextLine = buffer.getLine(targetRow + 1);
-                    if (nextLine && !nextLine.isWrapped) {
-                        const nextText = nextLine.translateToString(true);
-                        const joined = joinSplitPathSegments(curText, nextText);
-                        const prefixMatch = /(?:^|[\s(\[<'"`|│┃=,:])((?:file:\/\/\/[^\s"'<>|*?`()\[\]]+|[A-Za-z]:[\\/][^\r\n<>|*?`"'()\[\];:]{2,}))([│┃║\s]*)$/i.exec(
-                            curText
-                        );
-                        if (joined && prefixMatch) {
-                            const leadingOffset = curText.indexOf(prefixMatch[1], prefixMatch.index);
-                            const startIdx = leadingOffset >= 0 ? leadingOffset : prefixMatch.index;
-                            const endIdx = startIdx + prefixMatch[1].length - 1;
-                            if (startIdx >= 0 && endIdx >= startIdx && endIdx < currentRowData.positions.length) {
-                                const range = {
-                                    start: currentRowData.positions[startIdx],
-                                    end: currentRowData.positions[endIdx],
-                                };
-                                if (!overlapsExisting(links, range)) {
-                                    const disp = extractDisplayName(joined);
-                                    links.push({
-                                        range,
-                                        text: joined,
-                                        decorations: { pointerCursor: true, underline: true },
-                                        activate: (ev: MouseEvent) => callbacks.onActivate(ev, joined, disp),
-                                        hover: (ev: MouseEvent) => callbacks.onHover?.(ev, joined, disp),
-                                        leave: (ev: MouseEvent) => callbacks.onLeave?.(ev),
-                                    });
-                                }
-                            }
+                const multiJoined = targetWinIdx >= 0 ? joinMultiLinePathSegments(windowTexts, targetWinIdx, 6) : null;
+                if (multiJoined) {
+                    const startIdx = Math.max(0, multiJoined.targetSegmentStart);
+                    const endIdx = Math.min(currentRowData.positions.length - 1, multiJoined.targetSegmentEnd - 1);
+                    if (endIdx >= startIdx) {
+                        const range = {
+                            start: currentRowData.positions[startIdx],
+                            end: currentRowData.positions[endIdx],
+                        };
+                        if (!overlapsExisting(links, range)) {
+                            const disp = extractDisplayName(multiJoined.target);
+                            links.push({
+                                range,
+                                text: multiJoined.target,
+                                decorations: { pointerCursor: true, underline: true },
+                                activate: (ev: MouseEvent) => callbacks.onActivate(ev, multiJoined.target, disp),
+                                hover: (ev: MouseEvent) => callbacks.onHover?.(ev, multiJoined.target, disp),
+                                leave: (ev: MouseEvent) => callbacks.onLeave?.(ev),
+                            });
                         }
                     }
                 }
             }
 
+            const mergedBasenames = new Map<string, string>(WELL_KNOWN_DOC_BASENAMES);
+            for (const [k, v] of callbacks.collector.getKnownBasenames()) {
+                mergedBasenames.set(k, v);
+            }
+
             const matches = extractLinksFromText(combinedText, {
                 includeHttp: false,
-                knownBasenames: callbacks.collector.getKnownBasenames(),
+                knownBasenames: mergedBasenames,
             });
 
             for (const m of matches) {

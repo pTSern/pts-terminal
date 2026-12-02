@@ -199,6 +199,10 @@ export function shortcutPayloadToSequence(payload: TerminalShortcutPayload): {
     const key = String(payload.key || '');
     const lower = key.toLowerCase();
 
+    if (!payload.ctrlKey && !payload.altKey && !payload.metaKey && (lower === 'tab' || payload.code === 'Tab')) {
+        return { action: 'sequence', sequence: payload.shiftKey ? '\x1b[Z' : '\t' };
+    }
+
     if ((payload.ctrlKey || payload.metaKey) && payload.shiftKey) {
         if (lower === 'c') {
             return { action: 'copy' };

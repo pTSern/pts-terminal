@@ -237,11 +237,43 @@ async function runTests() {
     assert.strictEqual(keybindingsMod.getRelativeTabId(['a', 'b', 'c'], 'c', 1), 'a');
     assert.strictEqual(keybindingsMod.getRelativeTabId(['a', 'b', 'c'], 'a', -1), 'c');
 
+    // Paste payload formatter: strip trailing newlines and preserve LF (\n) instead of CR (\r) inside bracketed paste
+    assert.strictEqual(
+        keybindingsMod.formatTerminalPastePayload('hello world\r\n', { bracketedPasteMode: true, profileKind: 'ai-agent' }),
+        '\x1b[200~hello world\x1b[201~'
+    );
+    assert.strictEqual(
+        keybindingsMod.formatTerminalPastePayload('line1\r\nline2\r\n', { bracketedPasteMode: true, profileKind: 'ai-agent' }),
+        '\x1b[200~line1\nline2\x1b[201~'
+    );
+    assert.strictEqual(
+        keybindingsMod.formatTerminalPastePayload('line1\r\nline2\n', { bracketedPasteMode: false, profileKind: 'ai-agent' }),
+        'line1\x1b\rline2'
+    );
+    assert.strictEqual(
+        keybindingsMod.formatTerminalPastePayload('echo 1\r\necho 2\r\n', { bracketedPasteMode: false, profileKind: 'shell' }),
+        'echo 1 echo 2'
+    );
+    assert.strictEqual(keybindingsMod.formatTerminalPastePayload('\r\n', { bracketedPasteMode: true }), '');
+
     const guardMod = require(path.join(rootDir, 'dist', 'main', 'keyboard-guard-2x.js'));
+    const hostBridgeMod = require(path.join(rootDir, 'dist', 'panel', 'host-bridge.js'));
     guardMod.setTerminalFocus2x(true);
     assert.strictEqual(guardMod.shouldIntercept2xInput({ type: 'keyDown', key: 's', control: true }), true);
+    assert.strictEqual(guardMod.shouldIntercept2xInput({ type: 'keyDown', key: 'Tab', code: 'Tab' }), true);
+    assert.strictEqual(guardMod.shouldIntercept2xInput({ type: 'keyDown', key: 'Tab', code: 'Tab', shift: true }), true);
+    assert.strictEqual(guardMod.shouldIntercept2xInput({ type: 'keyDown', key: 'Tab', code: 'Tab', alt: true }), false);
     assert.strictEqual(guardMod.shouldIntercept2xInput({ type: 'keyDown', key: 'F12' }), false);
     guardMod.setTerminalFocus2x(false);
+    assert.strictEqual(guardMod.shouldIntercept2xInput({ type: 'keyDown', key: 'Tab', code: 'Tab' }), false);
+    assert.deepStrictEqual(
+        hostBridgeMod.shortcutPayloadToSequence({ key: 'Tab', code: 'Tab', ctrlKey: false, shiftKey: false, altKey: false, metaKey: false }),
+        { action: 'sequence', sequence: '\t' }
+    );
+    assert.deepStrictEqual(
+        hostBridgeMod.shortcutPayloadToSequence({ key: 'Tab', code: 'Tab', ctrlKey: false, shiftKey: true, altKey: false, metaKey: false }),
+        { action: 'sequence', sequence: '\x1b[Z' }
+    );
 
     const { PtySessionManager } = require(path.join(rootDir, 'dist', 'main', 'pty-host.js'));
     const manager = new PtySessionManager();
@@ -423,9 +455,76 @@ async function runTests() {
         boxLinks[0].activate({});
         assert.strictEqual(boxActivated, 'C:\\Users\\Wild Boar PC\\.gemini\\brain\\Summary.md');
 
+        // 3-row box-wrapped canonical .md path + Ink CUF cursor-right space preservation + bare GEMINI.md/Install.md
+        const inkChunk = 'Edited C:\\Users\\Wild\x1b[1CBoar\x1b[1CPC\\.gemini\\GEMINI.md\r\n';
+        collector.pushChunk(inkChunk);
+        assert.strictEqual(collector.getKnownBasenames().get('gemini.md'), 'C:\\Users\\Wild Boar PC\\.gemini\\GEMINI.md');
+
+        const threeBoxRows = [
+            '│ E:/.ai/agy/.gemini/antigravity-cli/brain/bd13  │',
+            '│ 5bd0-c65d-45eb-a803-e978820ac1f0/SPACE_PATH_A  │',
+            '│ ND_WEZTERM_FIX.md                              │',
+        ];
+        const threeBoxBuffer = {
+            length: threeBoxRows.length,
+            getNullCell: fakeBuffer.getNullCell,
+            getLine(idx) {
+                const rowText = threeBoxRows[idx];
+                return rowText ? {
+                    isWrapped: false,
+                    length: rowText.length,
+                    translateToString: () => rowText,
+                    getCell(col, out) { out._set(rowText[col] || '', 1); return out; },
+                } : null;
+            },
+        };
+        let threeActivated = '';
+        const threeProvider = createTerminalPathLinkProvider(
+            { cols: 50, buffer: { active: threeBoxBuffer } },
+            { collector, onActivate: (_ev, t) => { threeActivated = t; } }
+        );
+        for (const rowNum of [1, 2, 3]) {
+            let rowLinks = [];
+            threeProvider.provideLinks(rowNum, (res) => { rowLinks = res || []; });
+            assert.strictEqual(rowLinks.length, 1, `Expected 3-row joined link on row ${rowNum}, got ${JSON.stringify(rowLinks)}`);
+            rowLinks[0].activate({});
+            assert.strictEqual(
+                threeActivated,
+                'E:/.ai/agy/.gemini/antigravity-cli/brain/bd135bd0-c65d-45eb-a803-e978820ac1f0/SPACE_PATH_AND_WEZTERM_FIX.md'
+            );
+        }
+
+        // Well-known bare doc basenames work even with an empty collector
+        const emptyCollector = new linkDet.PtySessionLinkCollector(10);
+        const docRow = 'Updated global GEMINI.md and Install.md';
+        const docBuffer = {
+            length: 1,
+            getNullCell: fakeBuffer.getNullCell,
+            getLine(idx) {
+                return idx === 0 ? {
+                    isWrapped: false,
+                    length: docRow.length,
+                    translateToString: () => docRow,
+                    getCell(col, out) { out._set(docRow[col] || '', 1); return out; },
+                } : null;
+            },
+        };
+        const bareProvider = createTerminalPathLinkProvider(
+            { cols: 80, buffer: { active: docBuffer } },
+            { collector: emptyCollector, onActivate: () => {} }
+        );
+        let bareLinks = [];
+        bareProvider.provideLinks(1, (res) => { bareLinks = res || []; });
+        assert.deepStrictEqual(bareLinks.map((l) => l.text), ['GEMINI.md', 'Install.md']);
+
         // Main-process resolution & shell.openPath / showItemInFolder / openExternal dispatch
         const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pts-term-link-'));
         try {
+            const hostGemini = path.join(os.homedir(), '.gemini', 'GEMINI.md');
+            if (fs.existsSync(hostGemini)) {
+                const resolvedGemini = linkOpener.resolveLocalTarget('GEMINI.md', { cwd: tmpDir, projectRoot: tmpDir });
+                assert.ok(resolvedGemini && resolvedGemini.fullPath.toLowerCase().endsWith('gemini.md'));
+            }
             const spacedDir = path.join(tmpDir, 'Wild Boar Folder');
             fs.mkdirSync(spacedDir, { recursive: true });
             const mdFile = path.join(spacedDir, 'Guide Note.md');

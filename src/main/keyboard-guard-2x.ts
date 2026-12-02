@@ -32,6 +32,7 @@ export function setTerminalFocus2x(focused: boolean): boolean {
 export function shouldIntercept2xInput(input: {
     type?: string;
     key?: string;
+    code?: string;
     control?: boolean;
     meta?: boolean;
     shift?: boolean;
@@ -42,6 +43,7 @@ export function shouldIntercept2xInput(input: {
     }
 
     const key = String(input.key || '');
+    const code = String(input.code || '');
     const lower = key.toLowerCase();
 
     // Preserve F12 and Ctrl+Shift+I so developers can inspect DevTools.
@@ -50,6 +52,12 @@ export function shouldIntercept2xInput(input: {
     }
     if ((input.control || input.meta) && input.shift && lower === 'i') {
         return false;
+    }
+
+    // Intercept Tab / Shift+Tab before Cocos Creator 2.x FocusMgr / Chromium focus traversal
+    // steals focus or plays the Windows error beep sound.
+    if (!input.control && !input.alt && !input.meta && (lower === 'tab' || code === 'Tab')) {
+        return true;
     }
 
     if (input.control && !input.alt) {

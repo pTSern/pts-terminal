@@ -7,6 +7,7 @@ import {
 } from '../core/link-detector';
 import {
     DEFAULT_KEYBINDINGS,
+    formatTerminalPastePayload,
     getRelativeTabId,
     KEYBINDING_CATALOG,
     keyEventToChord,
@@ -1898,13 +1899,19 @@ export class TerminalPanelController {
         }
 
         const action = matchKeybinding(keyLike, this._settings.keybindings);
-        if (!action) {
+        if (action) {
+            const consumed = this._executeKeyAction(action, entry);
+            if (consumed) {
+                ev.preventDefault();
+                ev.stopPropagation();
+                return false;
+            }
             return true;
         }
 
-        const consumed = this._executeKeyAction(action, entry);
-        if (consumed) {
-            ev.preventDefault();
+        // Let Chromium/Electron handle unbound Ctrl+V via DOM 'paste' (caught in capture on #xterm-host)
+        // without xterm sending raw \x16 (SYN) to the PTY before the pasted payload.
+        if (ev.ctrlKey && !ev.shiftKey && !ev.altKey && !ev.metaKey && keyLike.key.toLowerCase() === 'v') {
             ev.stopPropagation();
             return false;
         }
@@ -1971,14 +1978,22 @@ export class TerminalPanelController {
         }
     }
 
-    private _pasteToEntry(entry?: MountedTerminalEntry): void {
+    private _pasteToEntry(entry?: MountedTerminalEntry, explicitText?: string): void {
         const target = entry || (this._activeId ? this._entries.get(this._activeId) : undefined);
         if (!target) {
             return;
         }
-        const text = readClipboardText();
-        if (text) {
-            target.term.paste(text);
+        const text = typeof explicitText === 'string' ? explicitText : readClipboardText();
+        if (!text) {
+            return;
+        }
+        const profile = this._settings.profiles.find((p) => p.id === target.info.profile);
+        const payload = formatTerminalPastePayload(text, {
+            bracketedPasteMode: Boolean(target.term?.modes?.bracketedPasteMode),
+            profileKind: profile?.kind === 'ai-agent' ? 'ai-agent' : 'shell',
+        });
+        if (payload) {
+            ptyWrite(target.info.id, payload);
         }
     }
 
@@ -2377,6 +2392,21 @@ export class TerminalPanelController {
                     });
                 }
             });
+
+            host.addEventListener(
+                'paste',
+                (ev: ClipboardEvent) => {
+                    const clipText = ev.clipboardData?.getData('text/plain') || readClipboardText();
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    (ev as any).stopImmediatePropagation?.();
+                    const entry = this._activeId ? this._entries.get(this._activeId) : undefined;
+                    if (entry && clipText) {
+                        this._pasteToEntry(entry, clipText);
+                    }
+                },
+                true
+            );
 
             host.addEventListener('contextmenu', (ev: MouseEvent) => {
                 ev.preventDefault();
