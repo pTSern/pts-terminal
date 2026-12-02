@@ -139,36 +139,10 @@ export function createTerminalPathLinkProvider(term: any, callbacks: TerminalPat
             }
 
             const combinedText = chars.join('');
-            const matches = extractLinksFromText(combinedText, {
-                includeHttp: false,
-                knownBasenames: callbacks.collector.getKnownBasenames(),
-            });
-
             const links: any[] = [];
-            for (const m of matches) {
-                const startPos = positions[m.startIndex];
-                const endPos = positions[m.endIndex - 1];
-                if (!startPos || !endPos) {
-                    continue;
-                }
-                const range = {
-                    start: { x: startPos.x, y: startPos.y },
-                    end: { x: endPos.x, y: endPos.y },
-                };
-                if (overlapsExisting(links, range)) {
-                    continue;
-                }
-                links.push({
-                    range,
-                    text: m.target,
-                    decorations: { pointerCursor: true, underline: true },
-                    activate: (ev: MouseEvent) => callbacks.onActivate(ev, m.target, m.displayName),
-                    hover: (ev: MouseEvent) => callbacks.onHover?.(ev, m.target, m.displayName),
-                    leave: (ev: MouseEvent) => callbacks.onLeave?.(ev),
-                });
-            }
 
-            // Detect hard-wrapped path halves across TUI box borders (`│ prefix │` + `│ suffix │`)
+            // Detect hard-wrapped path halves across TUI box borders FIRST (`│ prefix │` + `│ suffix │`)
+            // so partial single-line tokens on row 1 do not shadow the complete joined path.
             if (currentRowData && currentRowData.text.trim()) {
                 const curText = currentRowData.text;
                 if (targetRow > 0) {
@@ -234,6 +208,34 @@ export function createTerminalPathLinkProvider(term: any, callbacks: TerminalPat
                         }
                     }
                 }
+            }
+
+            const matches = extractLinksFromText(combinedText, {
+                includeHttp: false,
+                knownBasenames: callbacks.collector.getKnownBasenames(),
+            });
+
+            for (const m of matches) {
+                const startPos = positions[m.startIndex];
+                const endPos = positions[m.endIndex - 1];
+                if (!startPos || !endPos) {
+                    continue;
+                }
+                const range = {
+                    start: { x: startPos.x, y: startPos.y },
+                    end: { x: endPos.x, y: endPos.y },
+                };
+                if (overlapsExisting(links, range)) {
+                    continue;
+                }
+                links.push({
+                    range,
+                    text: m.target,
+                    decorations: { pointerCursor: true, underline: true },
+                    activate: (ev: MouseEvent) => callbacks.onActivate(ev, m.target, m.displayName),
+                    hover: (ev: MouseEvent) => callbacks.onHover?.(ev, m.target, m.displayName),
+                    leave: (ev: MouseEvent) => callbacks.onLeave?.(ev),
+                });
             }
 
             callback(links.length > 0 ? links : undefined);

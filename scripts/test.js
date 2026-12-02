@@ -394,6 +394,35 @@ async function runTests() {
         provided[0].activate({});
         assert.strictEqual(activatedTarget, 'C:\\Users\\Wild Boar PC\\docs\\Notes.md');
 
+        // Box-wrapped rows (isWrapped: false) must prefer joined path over partial prefix on row 1
+        const boxRows = [
+            '│ C:\\Users\\Wild Boar PC\\.gemini\\',
+            '│ brain\\Summary.md │',
+        ];
+        const boxBuffer = {
+            length: boxRows.length,
+            getNullCell: fakeBuffer.getNullCell,
+            getLine(idx) {
+                const rowText = boxRows[idx];
+                return rowText ? {
+                    isWrapped: false,
+                    length: rowText.length,
+                    translateToString: () => rowText,
+                    getCell(col, out) { out._set(rowText[col] || '', 1); return out; },
+                } : null;
+            },
+        };
+        let boxActivated = '';
+        const boxProvider = createTerminalPathLinkProvider(
+            { cols: 80, buffer: { active: boxBuffer } },
+            { collector, onActivate: (_ev, t) => { boxActivated = t; } }
+        );
+        let boxLinks = [];
+        boxProvider.provideLinks(1, (res) => { boxLinks = res || []; });
+        assert.strictEqual(boxLinks.length, 1);
+        boxLinks[0].activate({});
+        assert.strictEqual(boxActivated, 'C:\\Users\\Wild Boar PC\\.gemini\\brain\\Summary.md');
+
         // Main-process resolution & shell.openPath / showItemInFolder / openExternal dispatch
         const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pts-term-link-'));
         try {
