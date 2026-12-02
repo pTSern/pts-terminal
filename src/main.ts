@@ -1,6 +1,7 @@
 import * as path from 'path';
 import { loadSettingsFromDisk, saveSettingsToDisk } from './core/settings';
 import { CreatePtyRequest, PtySessionInfo, PtySessionSnapshot, TerminalSettings } from './core/types';
+import { attachAssetsWatcher2x } from './main/assets-watcher-2x';
 import { attachTerminalKeyboardGuard2x, setTerminalFocus2x } from './main/keyboard-guard-2x';
 import { OpenLinkRequest, OpenLinkResult, openResolvedTarget } from './main/link-opener';
 import { PtySessionManager } from './main/pty-host';
@@ -12,6 +13,8 @@ const ptyManager = new PtySessionManager();
 
 let _listenersBound = false;
 let _detachKeyboardGuard: (() => void) | null = null;
+let _detachAssetsWatcher: (() => void) | null = null;
+let _lastPtyActivityAt = 0;
 
 function isCocos2x(): boolean {
     if (typeof Editor === 'undefined') {
@@ -59,18 +62,26 @@ function bindPtyEvents(): void {
     _listenersBound = true;
 
     ptyManager.on('data', (ev: { id: string; data: string }) => {
+        _lastPtyActivityAt = Date.now();
         broadcastToRenderer('pty-data', ev);
     });
     ptyManager.on('exit', (ev: { id: string; exitCode: number }) => {
+        _lastPtyActivityAt = Date.now();
         broadcastToRenderer('pty-exit', ev);
     });
 }
 
 export function load(): void {
     bindPtyEvents();
-    loadSettingsFromDisk(getProjectRoot());
+    const projectRoot = getProjectRoot();
+    loadSettingsFromDisk(projectRoot);
     if (isCocos2x()) {
         _detachKeyboardGuard = attachTerminalKeyboardGuard2x();
+        _detachAssetsWatcher = attachAssetsWatcher2x({
+            projectRoot,
+            hasActiveSession: () =>
+                ptyManager.listSessions().some((s) => s.running) || Date.now() - _lastPtyActivityAt < 5000,
+        });
     }
 }
 
@@ -79,6 +90,10 @@ export function unload(): void {
     if (_detachKeyboardGuard) {
         _detachKeyboardGuard();
         _detachKeyboardGuard = null;
+    }
+    if (_detachAssetsWatcher) {
+        _detachAssetsWatcher();
+        _detachAssetsWatcher = null;
     }
     setTerminalFocus2x(false);
 }

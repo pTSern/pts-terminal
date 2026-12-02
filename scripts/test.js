@@ -579,6 +579,83 @@ async function runTests() {
             fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
         }
 
+        console.log('[test 8/8] Checking Cocos 2.x assets watcher for nvim/CLI script auto-rebuild ...');
+        const watcherMod = require(path.join(rootDir, 'dist', 'main', 'assets-watcher-2x.js'));
+        assert.strictEqual(watcherMod.shouldWatchAssetFile('scripts/Player.ts'), true);
+        assert.strictEqual(watcherMod.shouldWatchAssetFile('shaders/glow.effect'), true);
+        assert.strictEqual(watcherMod.shouldWatchAssetFile('data/config.json'), true);
+        assert.strictEqual(watcherMod.shouldWatchAssetFile('scripts/Player.ts.meta'), false);
+        assert.strictEqual(watcherMod.shouldWatchAssetFile('scripts/Player.ts.swp'), false);
+        assert.strictEqual(watcherMod.shouldWatchAssetFile('scripts/Player.ts~'), false);
+        assert.strictEqual(watcherMod.shouldWatchAssetFile('scripts/4913'), false);
+        assert.strictEqual(watcherMod.shouldWatchAssetFile('.git/HEAD'), false);
+        assert.strictEqual(watcherMod.shouldWatchAssetFile('scenes/Main.fire'), false);
+        assert.strictEqual(watcherMod.shouldWatchAssetFile('prefabs/Hero.prefab'), false);
+
+        const watchTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pts-term-watch-'));
+        try {
+            const assetsDir = path.join(watchTmp, 'assets');
+            const scriptsDir = path.join(assetsDir, 'scripts');
+            fs.mkdirSync(scriptsDir, { recursive: true });
+            const existingScript = path.join(scriptsDir, 'Hero.ts');
+            fs.writeFileSync(existingScript, 'export const a = 1;\n', 'utf-8');
+            fs.writeFileSync(`${existingScript}.meta`, '{"ver":"1.0.0"}', 'utf-8');
+            const newScript = path.join(scriptsDir, 'NewFile.ts');
+            fs.writeFileSync(newScript, 'export const b = 2;\n', 'utf-8');
+
+            assert.deepStrictEqual(watcherMod.computeRefreshTargets([existingScript], assetsDir), [
+                'db://assets/scripts/Hero.ts',
+            ]);
+            assert.deepStrictEqual(watcherMod.computeRefreshTargets([newScript], assetsDir), [
+                'db://assets/scripts',
+            ]);
+            assert.deepStrictEqual(
+                watcherMod.computeRefreshTargets([path.join(scriptsDir, 'Deleted.ts')], assetsDir),
+                ['db://assets/scripts']
+            );
+            const burst = Array.from({ length: 8 }, (_, i) => path.join(scriptsDir, `sub${i}`, `F${i}.ts`));
+            assert.deepStrictEqual(
+                watcherMod.computeRefreshTargets(burst, assetsDir, { existsSync: () => true }),
+                ['db://assets/scripts']
+            );
+
+            // Live fs.watch integration test
+            const refreshed = [];
+            let active = false;
+            const detachWatcher = watcherMod.attachAssetsWatcher2x({
+                projectRoot: watchTmp,
+                hasActiveSession: () => active,
+                debounceMs: 60,
+                cooldownMs: 300,
+                refreshAssetDb: async (url) => { refreshed.push(url); },
+            });
+            try {
+                // Inactive session -> must NOT refresh
+                fs.writeFileSync(existingScript, 'export const a = 2;\n', 'utf-8');
+                await new Promise((r) => setTimeout(r, 180));
+                assert.strictEqual(refreshed.length, 0);
+
+                // Active session -> swap/meta ignored, tracked .ts refreshes exact URL
+                active = true;
+                fs.writeFileSync(path.join(scriptsDir, 'Hero.ts.swp'), 'swap', 'utf-8');
+                fs.writeFileSync(path.join(scriptsDir, '4913'), 'probe', 'utf-8');
+                fs.writeFileSync(`${existingScript}.meta`, '{"ver":"1.0.1"}', 'utf-8');
+                await new Promise((r) => setTimeout(r, 180));
+                assert.strictEqual(refreshed.length, 0, `Ignored temp/meta files should not refresh: ${JSON.stringify(refreshed)}`);
+
+                fs.writeFileSync(existingScript, 'export const a = 3;\n', 'utf-8');
+                await new Promise((r) => setTimeout(r, 220));
+                assert.ok(
+                    refreshed.includes('db://assets/scripts/Hero.ts'),
+                    `Expected db://assets/scripts/Hero.ts refresh, got ${JSON.stringify(refreshed)}`
+                );
+            } finally {
+                detachWatcher();
+            }
+        } finally {
+            fs.rmSync(watchTmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+        }
+
         console.log('[pts-terminal] All tests passed!');
     } finally {
         manager.disposeAll();
