@@ -16,6 +16,230 @@ import {
 
 const MAX_RING_BUFFER_CHARS = 128 * 1024;
 
+const WIN_OS_SYNTHESIZED_ENV_KEYS = new Set([
+    'allusersprofile',
+    'appdata',
+    'commonprogramfiles',
+    'commonprogramfiles(x86)',
+    'commonprogramw6432',
+    'computername',
+    'comspec',
+    'driverdata',
+    'homedrive',
+    'homepath',
+    'localappdata',
+    'logonserver',
+    'number_of_processors',
+    'onedrive',
+    'onedriveconsumer',
+    'os',
+    'pathext',
+    'processor_architecture',
+    'processor_architew6432',
+    'processor_identifier',
+    'processor_level',
+    'processor_revision',
+    'programdata',
+    'programfiles',
+    'programfiles(x86)',
+    'programw6432',
+    'psmodulepath',
+    'public',
+    'sessionname',
+    'ssh_auth_sock',
+    'systemdrive',
+    'systemroot',
+    'temp',
+    'tmp',
+    'userdomain',
+    'userdomain_roamingprofile',
+    'username',
+    'userprofile',
+    'windir',
+]);
+
+export interface RegEnvEntry {
+    name: string;
+    type: string;
+    value: string;
+}
+
+/**
+ * Parses `reg.exe query <key>` stdout into structured environment entries.
+ */
+export function parseRegQueryOutput(stdout: string): RegEnvEntry[] {
+    const entries: RegEnvEntry[] = [];
+    for (const rawLine of String(stdout || '').split(/\r?\n/)) {
+        const m = /^\s{4}(.+?)\s{4}(REG_(?:EXPAND_)?SZ)\s{4}(.*)$/i.exec(rawLine);
+        if (!m) {
+            continue;
+        }
+        const name = m[1].trim();
+        if (!name) {
+            continue;
+        }
+        entries.push({
+            name,
+            type: m[2].toUpperCase(),
+            value: m[3] ?? '',
+        });
+    }
+    return entries;
+}
+
+function queryWindowsRegistryEnvKey(regPath: string): RegEnvEntry[] | null {
+    try {
+        const res = spawnSync('reg.exe', ['query', regPath], {
+            encoding: 'utf-8',
+            stdio: ['ignore', 'pipe', 'ignore'],
+            windowsHide: true,
+            timeout: 3000,
+        });
+        if (res.status !== 0 || typeof res.stdout !== 'string') {
+            return null;
+        }
+        return parseRegQueryOutput(res.stdout);
+    } catch {
+        return null;
+    }
+}
+
+function setEnvCaseInsensitive(env: Record<string, string>, key: string, value: string): void {
+    const lower = key.toLowerCase();
+    for (const existing of Object.keys(env)) {
+        if (existing.toLowerCase() === lower && existing !== key) {
+            delete env[existing];
+        }
+    }
+    env[key] = value;
+}
+
+function getEnvCaseInsensitive(env: Record<string, string>, key: string): string | undefined {
+    const lower = key.toLowerCase();
+    for (const [k, v] of Object.entries(env)) {
+        if (k.toLowerCase() === lower) {
+            return v;
+        }
+    }
+    return undefined;
+}
+
+function deleteEnvCaseInsensitive(env: Record<string, string>, key: string): void {
+    const lower = key.toLowerCase();
+    for (const existing of Object.keys(env)) {
+        if (existing.toLowerCase() === lower) {
+            delete env[existing];
+        }
+    }
+}
+
+function expandWindowsEnvVars(input: string, env: Record<string, string>): string {
+    return String(input || '').replace(/%([^%\r\n]+)%/g, (full, name) => {
+        const val = getEnvCaseInsensitive(env, name);
+        return typeof val === 'string' ? val : full;
+    });
+}
+
+export interface BuildFreshPtyEnvOptions {
+    platform?: NodeJS.Platform;
+    baseEnv?: NodeJS.ProcessEnv;
+    stripXdgEnv?: boolean;
+    queryRegistry?: (regPath: string) => RegEnvEntry[] | null;
+}
+
+/**
+ * Constructs a clean PTY environment matching a fresh OS terminal.
+ * On Windows, reads live HKLM + HKCU Registry environment blocks instead of inheriting stale
+ * user/proxy variables (e.g. removed ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN) frozen inside
+ * Cocos Dashboard / Electron's `process.env`.
+ */
+export function buildFreshPtyEnv(options?: BuildFreshPtyEnvOptions): Record<string, string> {
+    const platform = options?.platform || process.platform;
+    const baseEnv = options?.baseEnv || process.env;
+    const env: Record<string, string> = {};
+
+    if (platform === 'win32') {
+        const queryReg = options?.queryRegistry || queryWindowsRegistryEnvKey;
+        const hklm = queryReg('HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment');
+        const hkcu = queryReg('HKCU\\Environment');
+
+        if (hklm || hkcu) {
+            // 1. Seed OS-synthesized runtime variables only (drops stale user vars & Electron leaks).
+            for (const [k, v] of Object.entries(baseEnv)) {
+                if (typeof v === 'string' && WIN_OS_SYNTHESIZED_ENV_KEYS.has(k.toLowerCase())) {
+                    setEnvCaseInsensitive(env, k, v);
+                }
+            }
+
+            let hklmPath = '';
+            let hkcuPath = '';
+            const expandKeys = new Set<string>();
+
+            // 2. Apply live Machine (HKLM) environment.
+            for (const entry of hklm || []) {
+                if (entry.name.toLowerCase() === 'path') {
+                    hklmPath = entry.value;
+                    continue;
+                }
+                setEnvCaseInsensitive(env, entry.name, entry.value);
+                if (entry.type === 'REG_EXPAND_SZ') {
+                    expandKeys.add(entry.name);
+                }
+            }
+
+            // 3. Apply live User (HKCU) environment (overrides HKLM, merges PATH like Explorer).
+            for (const entry of hkcu || []) {
+                if (entry.name.toLowerCase() === 'path') {
+                    hkcuPath = entry.value;
+                    continue;
+                }
+                setEnvCaseInsensitive(env, entry.name, entry.value);
+                if (entry.type === 'REG_EXPAND_SZ') {
+                    expandKeys.add(entry.name);
+                }
+            }
+
+            // 4. Expand %VAR% references (2 passes handle nested references like %USERPROFILE%).
+            for (let pass = 0; pass < 2; pass++) {
+                for (const key of expandKeys) {
+                    const cur = getEnvCaseInsensitive(env, key);
+                    if (typeof cur === 'string') {
+                        setEnvCaseInsensitive(env, key, expandWindowsEnvVars(cur, env));
+                    }
+                }
+            }
+
+            const combinedPathParts = [
+                hklmPath ? expandWindowsEnvVars(hklmPath, env) : '',
+                hkcuPath ? expandWindowsEnvVars(hkcuPath, env) : '',
+            ].filter(Boolean);
+            const fallbackPath = getEnvCaseInsensitive(baseEnv as Record<string, string>, 'Path') || '';
+            const finalPath = combinedPathParts.length > 0 ? combinedPathParts.join(';') : fallbackPath;
+            if (finalPath) {
+                setEnvCaseInsensitive(env, 'Path', finalPath);
+            }
+        } else {
+            for (const [k, v] of Object.entries(baseEnv)) {
+                if (typeof v === 'string') env[k] = v;
+            }
+        }
+    } else {
+        for (const [k, v] of Object.entries(baseEnv)) {
+            if (typeof v === 'string') env[k] = v;
+        }
+    }
+
+    setEnvCaseInsensitive(env, 'TERM', 'xterm-256color');
+    setEnvCaseInsensitive(env, 'COLORTERM', 'truecolor');
+    if (options?.stripXdgEnv) {
+        deleteEnvCaseInsensitive(env, 'XDG_DATA_HOME');
+        deleteEnvCaseInsensitive(env, 'XDG_CACHE_HOME');
+        deleteEnvCaseInsensitive(env, 'XDG_STATE_HOME');
+        deleteEnvCaseInsensitive(env, 'XDG_CONFIG_HOME');
+    }
+    return env;
+}
+
 interface ManagedSession {
     info: PtySessionInfo;
     buffer: string;
@@ -94,17 +318,9 @@ export class PtySessionManager extends EventEmitter {
         const candidateCwd = req.cwd || resolved.cwd;
         const cwd = candidateCwd && fs.existsSync(candidateCwd) ? candidateCwd : projectRoot || process.cwd();
 
-        const env: Record<string, string> = {};
-        for (const [k, v] of Object.entries(process.env)) {
-            if (typeof v === 'string') env[k] = v;
-        }
-        env.TERM = 'xterm-256color';
-        env.COLORTERM = 'truecolor';
-        if (settings.stripXdgEnv) {
-            delete env.XDG_DATA_HOME;
-            delete env.XDG_CACHE_HOME;
-            delete env.XDG_STATE_HOME;
-        }
+        const env = buildFreshPtyEnv({
+            stripXdgEnv: settings.stripXdgEnv,
+        });
 
         const ptyMod = settings.preferWorkerBackend ? null : tryLoadInProcessPty();
         if (ptyMod) {

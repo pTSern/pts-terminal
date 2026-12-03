@@ -299,7 +299,42 @@ async function runTests() {
         { action: 'sequence', sequence: '' }
     );
 
-    const { PtySessionManager } = require(path.join(rootDir, 'dist', 'main', 'pty-host.js'));
+    const { PtySessionManager, parseRegQueryOutput, buildFreshPtyEnv } = require(path.join(rootDir, 'dist', 'main', 'pty-host.js'));
+
+    // Verify Windows fresh Registry env builder drops stale Electron/Dashboard vars (e.g. removed ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN)
+    const parsedReg = parseRegQueryOutput([
+        'HKEY_CURRENT_USER\\Environment',
+        '    CLAUDE_CONFIG_DIR    REG_SZ    E:\\.ai\\claude',
+        '    GOPATH    REG_EXPAND_SZ    %USERPROFILE%\\go',
+        '    Path    REG_EXPAND_SZ    C:\\Users\\Test\\.local\\bin;%USERPROFILE%\\go\\bin',
+    ].join('\r\n'));
+    assert.strictEqual(parsedReg.length, 3);
+    const freshMockEnv = buildFreshPtyEnv({
+        platform: 'win32',
+        stripXdgEnv: true,
+        baseEnv: {
+            SYSTEMROOT: 'C:\\Windows',
+            USERPROFILE: 'C:\\Users\\Test',
+            ANTHROPIC_BASE_URL: 'https://stale.example.com/',
+            ANTHROPIC_AUTH_TOKEN: 'stale-secret',
+            VIPSHOME: 'E:\\Editor\\Creator\\3.8.8\\sharp',
+            XDG_DATA_HOME: 'E:\\.ai\\opencode\\data',
+        },
+        queryRegistry: (key) => {
+            if (key.startsWith('HKLM')) {
+                return [{ name: 'Path', type: 'REG_EXPAND_SZ', value: '%SystemRoot%\\system32' }];
+            }
+            return parsedReg;
+        },
+    });
+    assert.strictEqual(freshMockEnv.ANTHROPIC_BASE_URL, undefined, 'Stale process.env ANTHROPIC_BASE_URL must be purged');
+    assert.strictEqual(freshMockEnv.ANTHROPIC_AUTH_TOKEN, undefined, 'Stale process.env ANTHROPIC_AUTH_TOKEN must be purged');
+    assert.strictEqual(freshMockEnv.VIPSHOME, undefined, 'Cocos Electron VIPSHOME leak must be purged');
+    assert.strictEqual(freshMockEnv.CLAUDE_CONFIG_DIR, 'E:\\.ai\\claude');
+    assert.strictEqual(freshMockEnv.GOPATH, 'C:\\Users\\Test\\go');
+    assert.strictEqual(freshMockEnv.Path, 'C:\\Windows\\system32;C:\\Users\\Test\\.local\\bin;C:\\Users\\Test\\go\\bin');
+    assert.strictEqual(freshMockEnv.XDG_DATA_HOME, undefined);
+
     const manager = new PtySessionManager();
 
     try {
