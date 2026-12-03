@@ -25,28 +25,6 @@
     "min-height": 300,
     "save": true
   },
-  "panels": {
-    "default": {
-      "title": "pTS Terminal",
-      "type": "dockable",
-      "main": "./dist/panel/terminal-panel-3x.js",
-      "icon": "./static/icon.png",
-      "width": 780,
-      "height": 540,
-      "min-width": 440,
-      "min-height": 300,
-      "save": true,
-      "flags": {
-        "save": true
-      },
-      "size": {
-        "min-width": 440,
-        "min-height": 300,
-        "width": 780,
-        "height": 540
-      }
-    }
-  },
   "contributions": {
     "menu": [
       {
