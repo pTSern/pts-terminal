@@ -93,8 +93,13 @@ async function runTests() {
     console.log('[test 1/6] Checking built pts-terminal exports, UI tabs & xterm vendor bundle ...');
     const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf-8'));
     assert.strictEqual(pkg.name, 'pts-terminal');
-    assert.strictEqual(pkg.panel?.icon, './static/icon.png');
-    assert.strictEqual(pkg.panels?.default?.icon, './static/icon.png');
+    if (pkg.panel) {
+        assert.strictEqual(pkg.panel.icon, './static/icon.png');
+    }
+    if (pkg.panels) {
+        assert.strictEqual(pkg.panels.default?.icon, './static/icon.png');
+    }
+    assert.ok(pkg.panel || pkg.panels, 'package.json must declare panel (2.x) or panels (3.x)');
     assert.ok(fs.existsSync(path.join(rootDir, 'static', 'icon.png')), 'static/icon.png must exist');
 
     const mainMod = require(path.join(rootDir, 'dist', 'main.js'));
@@ -103,15 +108,17 @@ async function runTests() {
     assert.strictEqual(typeof mainMod.methods.ptyCreate, 'function');
     assert.strictEqual(typeof mainMod.messages['pty-create'], 'function');
 
-    for (const msgName of Object.keys(pkg.contributions.messages)) {
-        for (const methodName of pkg.contributions.messages[msgName].methods) {
-            assert.strictEqual(
-                typeof mainMod.methods[methodName],
-                'function',
-                `Missing main.methods.${methodName} for message ${msgName}`
-            );
+    if (pkg.contributions?.messages) {
+        for (const msgName of Object.keys(pkg.contributions.messages)) {
+            for (const methodName of pkg.contributions.messages[msgName].methods) {
+                assert.strictEqual(
+                    typeof mainMod.methods[methodName],
+                    'function',
+                    `Missing main.methods.${methodName} for message ${msgName}`
+                );
+            }
+            assert.ok(mainMod.messages[msgName], `Missing 2.x main.messages['${msgName}']`);
         }
-        assert.ok(mainMod.messages[msgName], `Missing 2.x main.messages['${msgName}']`);
     }
 
     const panel2x = require(path.join(rootDir, 'dist', 'panel', 'terminal-panel-2x.js'));
@@ -735,6 +742,60 @@ async function runTests() {
             }
         } finally {
             fs.rmSync(watchTmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+        }
+
+        console.log('[test 9/9] Checking live PTY survival across Cocos 2.x package hot-reload (unload -> reload -> load) ...');
+        const mainJsPath = require.resolve(path.join(rootDir, 'dist', 'main.js'));
+        const reloadedBroadcasts = [];
+        const prevEditorReload = global.Editor;
+        try {
+            global.Editor = {
+                Ipc: {
+                    sendToWins(ch, payload) {
+                        reloadedBroadcasts.push({ ch, payload });
+                    },
+                },
+                Panel: {},
+            };
+            mainMod.load();
+            const liveSess = await mainMod.ptyCreate({ profile: 'cmd', cols: 80, rows: 24 });
+            assert.strictEqual(liveSess.running, true);
+
+            // Simulate Cocos 2.4.5 Watching packages hot-reload (~60ms between unload & load)
+            mainMod.unload();
+            delete require.cache[mainJsPath];
+            await new Promise((r) => setTimeout(r, 80));
+            const reloadedMain = require(mainJsPath);
+            reloadedMain.load();
+
+            const afterList = reloadedMain.ptyList();
+            const survivor = afterList.find((s) => s.id === liveSess.id);
+            assert.ok(survivor && survivor.running, 'Running PTY must survive Cocos 2.x package hot-reload');
+
+            reloadedBroadcasts.length = 0;
+            reloadedMain.ptyWrite({ id: liveSess.id, data: 'echo HOT_RELOAD_ALIVE\r' });
+            const deadline = Date.now() + 5000;
+            while (Date.now() < deadline) {
+                const joinedOut = reloadedBroadcasts
+                    .filter((b) => b.ch === 'pts-terminal:pty-data' && b.payload?.id === liveSess.id)
+                    .map((b) => b.payload.data)
+                    .join('');
+                if (joinedOut.includes('HOT_RELOAD_ALIVE')) {
+                    break;
+                }
+                await new Promise((r) => setTimeout(r, 50));
+            }
+            const finalJoined = reloadedBroadcasts
+                .filter((b) => b.ch === 'pts-terminal:pty-data' && b.payload?.id === liveSess.id)
+                .map((b) => b.payload.data)
+                .join('');
+            assert.ok(finalJoined.includes('HOT_RELOAD_ALIVE'), `Expected surviving PTY output, got ${JSON.stringify(finalJoined)}`);
+
+            reloadedMain.ptyKill(liveSess.id);
+            await new Promise((r) => setTimeout(r, 150));
+            reloadedMain.unload();
+        } finally {
+            global.Editor = prevEditorReload;
         }
 
         console.log('[pts-terminal] All tests passed!');

@@ -9,9 +9,71 @@ import { PtySessionManager } from './main/pty-host';
 declare const Editor: any;
 
 const PKG_NAME = 'pts-terminal';
-const ptyManager = new PtySessionManager();
+const SHARED_RUNTIME_KEY = '__ptsTerminalSharedRuntime__';
+const HOT_RELOAD_GRACE_MS = 3000;
 
-let _listenersBound = false;
+interface SharedTerminalRuntime {
+    ptyManager: PtySessionManager;
+    pendingDisposeTimer: ReturnType<typeof setTimeout> | null;
+    dataListener: ((ev: { id: string; data: string }) => void) | null;
+    exitListener: ((ev: { id: string; exitCode: number }) => void) | null;
+    appQuitBound: boolean;
+}
+
+function disposeSharedRuntimeNow(): void {
+    const g = globalThis as Record<string, any>;
+    const rt = g[SHARED_RUNTIME_KEY] as SharedTerminalRuntime | undefined;
+    if (!rt) {
+        return;
+    }
+    if (rt.pendingDisposeTimer) {
+        clearTimeout(rt.pendingDisposeTimer);
+        rt.pendingDisposeTimer = null;
+    }
+    if (rt.dataListener) {
+        rt.ptyManager.removeListener('data', rt.dataListener);
+        rt.dataListener = null;
+    }
+    if (rt.exitListener) {
+        rt.ptyManager.removeListener('exit', rt.exitListener);
+        rt.exitListener = null;
+    }
+    rt.ptyManager.disposeAll();
+    delete g[SHARED_RUNTIME_KEY];
+}
+
+function getOrCreateSharedRuntime(): SharedTerminalRuntime {
+    const g = globalThis as Record<string, any>;
+    let rt = g[SHARED_RUNTIME_KEY] as SharedTerminalRuntime | undefined;
+    if (!rt) {
+        rt = {
+            ptyManager: new PtySessionManager(),
+            pendingDisposeTimer: null,
+            dataListener: null,
+            exitListener: null,
+            appQuitBound: false,
+        };
+        g[SHARED_RUNTIME_KEY] = rt;
+    }
+    if (!rt.appQuitBound) {
+        rt.appQuitBound = true;
+        try {
+            // eslint-disable-next-line @typescript-eslint/no-var-requires
+            const { app } = require('electron');
+            app?.once?.('before-quit', () => {
+                disposeSharedRuntimeNow();
+            });
+        } catch {
+            // Headless / test environment without Electron app.
+        }
+    }
+    return rt;
+}
+
+function getPtyManager(): PtySessionManager {
+    return getOrCreateSharedRuntime().ptyManager;
+}
+
 let _detachKeyboardGuard: (() => void) | null = null;
 let _detachAssetsWatcher: (() => void) | null = null;
 let _lastPtyActivityAt = 0;
@@ -56,19 +118,28 @@ function broadcastToRenderer(channel: string, payload: any): void {
 }
 
 function bindPtyEvents(): void {
-    if (_listenersBound) {
-        return;
+    const rt = getOrCreateSharedRuntime();
+    if (rt.pendingDisposeTimer) {
+        clearTimeout(rt.pendingDisposeTimer);
+        rt.pendingDisposeTimer = null;
     }
-    _listenersBound = true;
+    if (rt.dataListener) {
+        rt.ptyManager.removeListener('data', rt.dataListener);
+    }
+    if (rt.exitListener) {
+        rt.ptyManager.removeListener('exit', rt.exitListener);
+    }
 
-    ptyManager.on('data', (ev: { id: string; data: string }) => {
+    rt.dataListener = (ev: { id: string; data: string }) => {
         _lastPtyActivityAt = Date.now();
         broadcastToRenderer('pty-data', ev);
-    });
-    ptyManager.on('exit', (ev: { id: string; exitCode: number }) => {
+    };
+    rt.exitListener = (ev: { id: string; exitCode: number }) => {
         _lastPtyActivityAt = Date.now();
         broadcastToRenderer('pty-exit', ev);
-    });
+    };
+    rt.ptyManager.on('data', rt.dataListener);
+    rt.ptyManager.on('exit', rt.exitListener);
 }
 
 export function load(): void {
@@ -81,12 +152,11 @@ export function load(): void {
     _detachAssetsWatcher = attachAssetsWatcher({
         projectRoot,
         hasActiveSession: () =>
-            ptyManager.listSessions().some((s) => s.running) || Date.now() - _lastPtyActivityAt < 5000,
+            getPtyManager().listSessions().some((s) => s.running) || Date.now() - _lastPtyActivityAt < 5000,
     });
 }
 
 export function unload(): void {
-    ptyManager.disposeAll();
     if (_detachKeyboardGuard) {
         _detachKeyboardGuard();
         _detachKeyboardGuard = null;
@@ -96,6 +166,37 @@ export function unload(): void {
         _detachAssetsWatcher = null;
     }
     setTerminalFocus2x(false);
+
+    const g = globalThis as Record<string, any>;
+    const rt = g[SHARED_RUNTIME_KEY] as SharedTerminalRuntime | undefined;
+    if (!rt) {
+        return;
+    }
+    if (rt.dataListener) {
+        rt.ptyManager.removeListener('data', rt.dataListener);
+        rt.dataListener = null;
+    }
+    if (rt.exitListener) {
+        rt.ptyManager.removeListener('exit', rt.exitListener);
+        rt.exitListener = null;
+    }
+
+    const hasRunning = rt.ptyManager.listSessions().some((s) => s.running);
+    if (!hasRunning) {
+        disposeSharedRuntimeNow();
+        return;
+    }
+
+    // Preserve active ConPTY sessions across Cocos 2.x package hot-reloads (~60ms between unload & load,
+    // e.g. triggered by Watching packages when `.git/index` updates). If not reloaded within the grace
+    // window (extension disabled/removed), dispose cleanly.
+    if (rt.pendingDisposeTimer) {
+        clearTimeout(rt.pendingDisposeTimer);
+    }
+    rt.pendingDisposeTimer = setTimeout(() => {
+        disposeSharedRuntimeNow();
+    }, HOT_RELOAD_GRACE_MS);
+    rt.pendingDisposeTimer.unref?.();
 }
 
 export async function openPanel(): Promise<boolean> {
@@ -143,21 +244,21 @@ export async function ptyCreate(req?: CreatePtyRequest): Promise<PtySessionInfo>
     bindPtyEvents();
     const root = getProjectRoot();
     const settings = loadSettingsFromDisk(root);
-    return ptyManager.createSession(req || {}, settings, root);
+    return getPtyManager().createSession(req || {}, settings, root);
 }
 
 export function ptyWrite(payload?: { id?: string; data?: string }): boolean {
     if (!payload?.id || typeof payload.data !== 'string') {
         return false;
     }
-    return ptyManager.write(payload.id, payload.data);
+    return getPtyManager().write(payload.id, payload.data);
 }
 
 export function ptyResize(payload?: { id?: string; cols?: number; rows?: number }): boolean {
     if (!payload?.id) {
         return false;
     }
-    return ptyManager.resize(payload.id, Number(payload.cols || 80), Number(payload.rows || 24));
+    return getPtyManager().resize(payload.id, Number(payload.cols || 80), Number(payload.rows || 24));
 }
 
 export function ptyKill(payload?: { id?: string } | string): boolean {
@@ -165,11 +266,11 @@ export function ptyKill(payload?: { id?: string } | string): boolean {
     if (!id) {
         return false;
     }
-    return ptyManager.kill(id);
+    return getPtyManager().kill(id);
 }
 
 export function ptyList(): PtySessionInfo[] {
-    return ptyManager.listSessions();
+    return getPtyManager().listSessions();
 }
 
 export function ptySnapshot(payload?: { id?: string } | string): PtySessionSnapshot | null {
@@ -177,7 +278,7 @@ export function ptySnapshot(payload?: { id?: string } | string): PtySessionSnaps
     if (!id) {
         return null;
     }
-    return ptyManager.getSnapshot(id);
+    return getPtyManager().getSnapshot(id);
 }
 
 export function setTerminalFocus(focused?: boolean): boolean {
@@ -203,7 +304,7 @@ export async function revealLink(payload?: OpenLinkRequest | string): Promise<Op
 }
 
 export function getPtyManagerForTest(): PtySessionManager {
-    return ptyManager;
+    return getPtyManager();
 }
 
 export const methods = {
